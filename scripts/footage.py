@@ -81,7 +81,7 @@ def describe(info, mtime):
 
 def probe(path):
     r = subprocess.run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding='utf-8', errors='replace')
     try:
         row = describe(json.loads(r.stdout or '{}'), path.stat().st_mtime)
     except (ValueError, KeyError):

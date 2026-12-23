@@ -83,32 +83,59 @@ def read_subs(text):
     return out
 
 
+def phrases(words):
+    """逐字的时间 → 一句一条。听写工具爱把好几句并成一大段，挑的时候没法只挑一句；在句号和停顿的地方断开。"""
+    out = []
+    for a, b, w in words:
+        if not w.strip():
+            continue
+        new = not out or out[-1][2].rstrip()[-1:] in '。！？!?.…' or a - out[-1][1] > .5
+        if new:
+            out.append([a, b, w.strip()])
+        else:
+            out[-1][1:] = [b, out[-1][2] + w]
+    return [(a, b, t.strip()) for a, b, t in out]
+
+
+def by_word(segments):
+    """每一段有逐字时间就断成句，没有就用整段的。"""
+    out, run = [], []
+    for s in segments:
+        if s.get('words'):
+            run += [(w['start'], w['end'], w['word']) for w in s['words']]
+        else:
+            out += phrases(run) + [(s['start'], s['end'], s['text'].strip())]
+            run = []
+    return out + phrases(run)
+
+
 def hear(wav, tool, model, language):
     if tool == 'faster-whisper':
         global _fast
         if _fast is None:
             from faster_whisper import WhisperModel
             _fast = WhisperModel(model, compute_type='int8')
-        got, _ = _fast.transcribe(str(wav), language=language, vad_filter=True, condition_on_previous_text=False)
-        return [(s.start, s.end, s.text.strip()) for s in got]
+        got, _ = _fast.transcribe(str(wav), language=language, vad_filter=True, condition_on_previous_text=False, word_timestamps=True)
+        return by_word([dict(start=s.start, end=s.end, text=s.text, words=[dict(start=w.start, end=w.end, word=w.word) for w in s.words or []]) for s in got])
     if tool == 'mlx-whisper':
         import mlx_whisper
         repo = model if '/' in model else f'mlx-community/whisper-{model}-mlx'
-        got = mlx_whisper.transcribe(str(wav), path_or_hf_repo=repo, language=language, condition_on_previous_text=False)
-        return [(s['start'], s['end'], s['text'].strip()) for s in got['segments']]
+        got = mlx_whisper.transcribe(str(wav), path_or_hf_repo=repo, language=language, condition_on_previous_text=False, word_timestamps=True)
+        return by_word(got['segments'])
     out = wav.parent
     if tool == 'whisper':
         cmd = ([shutil.which('whisper')] if shutil.which('whisper') else [sys.executable, '-m', 'whisper']) + \
-            [str(wav), '--model', model, '--output_format', 'srt', '--output_dir', str(out), '--condition_on_previous_text', 'False', '--verbose', 'False'] + \
+            [str(wav), '--model', model, '--output_format', 'json', '--output_dir', str(out), '--word_timestamps', 'True', '--condition_on_previous_text', 'False', '--verbose', 'False'] + \
             (['--language', language] if language else [])
     else:
         cmd = [shutil.which('whisper-cli') or shutil.which('whisper-cpp'), '-m', cpp_model(model) or cpp_model(), '-f', str(wav), '-osrt', '-of', str(wav.with_suffix('')), '-l', language or 'auto', '-np']
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    f = wav.with_suffix('.srt')
+    f = wav.with_suffix('.json' if tool == 'whisper' else '.srt')
     if r.returncode or not f.is_file():
         sys.exit(f'{tool} 没听成：' + r.stderr.decode('utf-8', 'replace').strip()[-500:])
-    return read_subs(f.read_text(encoding='utf-8'))
+    text = f.read_text(encoding='utf-8')
+    return by_word(json.loads(text)['segments']) if tool == 'whisper' else read_subs(text)
 
 
 _fast = None
@@ -122,6 +149,19 @@ def loud(path):
     a.frombytes(r.stdout[:len(r.stdout) // 2 * 2])
     n = int(8000 * STEP)
     return [10 * math.log10(sum(v * v for v in a[i:i + n]) / n / 32768 ** 2 + 1e-9) for i in range(0, len(a) - n, n)]
+
+
+def tighten(a, b, db, floor):
+    """听写常把一句的开头报早一两秒，结尾报晚一两秒。中间那段真的没声音，就收回来；有一点点声音都不动。"""
+    part = db[int(a / STEP):int(b / STEP) + 1]
+    if len(part) < 10:
+        return a, b
+    line = max(floor + 6, sorted(part)[-max(1, len(part) // 10)] - 30)
+    loud_at = [k for k in range(1, len(part) - 1) if min(part[k - 1:k + 2]) > line]
+    if not loud_at:
+        return a, b
+    first, last = a + loud_at[0] * STEP, a + loud_at[-1] * STEP
+    return (first - .15 if first - a > .35 else a), (last + .2 if b - last > .55 else b)
 
 
 def edges(a, b, db, before, after):
@@ -151,6 +191,7 @@ def tidy(got, db):
         seen[t] = seen.get(t, 0) + 1
         if seen[t] > 2 and len(t) > 2:                              # 同一句逐字重复，多半是水声风声
             continue
+        a, b = tighten(a, b, db, floor)
         part = db[int(a / STEP):int(b / STEP) + 1]
         top = sorted(part)[-max(1, len(part) // 5)] if part else -90
         doubt = bool(db) and (top < -52 or top - floor < 4)            # 太小声，或者和底噪差不多

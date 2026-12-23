@@ -200,6 +200,18 @@ class Listen(unittest.TestCase):
         self.assertLessEqual(a, .82)
         self.assertGreaterEqual(b, 2.18)
 
+    def test_long_segments_are_cut_into_lines(self):
+        """听写工具把三句并成一段、开头报早了 1.5 秒：断成三句，开头收到真正出声的地方。"""
+        w = [(0.0, 1.9, ' We'), (1.9, 2.3, ' made'), (2.3, 2.6, ' it.'), (2.7, 3.0, ' No.'), (3.1, 3.4, '我'), (3.4, 3.6, '们'), (4.6, 4.8, '走'), (4.8, 5.0, '吧')]
+        got = L.by_word([dict(start=0, end=5, text='', words=[dict(start=a, end=b, word=x) for a, b, x in w])])
+        self.assertEqual([x[2] for x in got], ['We made it.', 'No.', '我们', '走吧'])
+        self.assertEqual(L.by_word([dict(start=0, end=5, text=' 走吧 ')]), [(0, 5, '走吧')])
+        db = [-70.0] * 80 + [-20.0] * 100 + [-70.0] * 100                                         # 1.6 秒才出声，3.6 秒说完
+        a, b, *_ = L.tidy([(0.0, 5.0, '我们走吧')], db)[0]
+        self.assertTrue(1.2 < a < 1.62 and 3.58 < b < 4.1, (a, b))
+        noisy = [-35.0 + (i % 3) for i in range(280)]                                             # 一直很吵，分不出来，就不动
+        self.assertEqual(L.tighten(1.0, 4.0, noisy, -35.0), (1.0, 4.0))
+
     def test_asks_about_silent_clips(self):
         def clip(i, minute, sec=5, lines=0):
             return dict(file=f'{i}.mov', id=f'c{i}', sec=sec, day='05-01', clock=f'{minute // 60:02d}:{minute % 60:02d}', minute=minute, lines=lines)
