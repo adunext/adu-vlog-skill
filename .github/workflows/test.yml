@@ -50,7 +50,7 @@ jobs:
       - name: 听一段合成的话
         run: |
           mkdir 素材
-          pico2wave -l en-US -w a.wav 'We wanted to make a bowl today. It did not work. So we made a star.'
+          pico2wave -l en-US -w a.wav 'We wanted to make a big cake today. It did not work. So we made a star.'
           ffmpeg -v error -f lavfi -i testsrc2=s=320x568:r=30 -i a.wav -af 'adelay=1500:all=1,apad=pad_dur=2' -shortest -t 14 -c:v libx264 -metadata creation_time=2026-01-01T08:00:00Z 素材/a.mp4
           ffmpeg -v error -f lavfi -i testsrc2=s=320x568:r=30:d=6 -f lavfi -i anoisesrc=a=0.002:d=6 -shortest -c:v libx264 -metadata creation_time=2026-01-01T09:00:00Z 素材/b.mp4
           python scripts/listen.py 素材 --out 对白 --model base --language en
@@ -59,7 +59,7 @@ jobs:
           import json
           d = json.load(open('对白/对白.json', encoding='utf-8'))
           text = ' '.join(x['text'] for x in d['lines'] if x['clip'] == 'c001').lower()
-          assert 'bowl' in text and 'star' in text, text
+          assert 'work' in text and 'star' in text, text
           first = d['lines'][0]
           assert 1 < first['a'] < 1.8, first                      # 1.5 秒才开口
           assert len([x for x in d['lines'] if x['clip'] == 'c001']) >= 3, d['lines']     # 三句话，断得开
