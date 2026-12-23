@@ -1,0 +1,26 @@
+[
+ {
+  "id": "funky-pop",
+  "name": "Funky Pop",
+  "artist": "HoliznaCC0",
+  "file": "funky-pop.mp3",
+  "bpm": 121.0,
+  "first_beat": 0.26,
+  "sec": 142.7,
+  "genre": "流行、合成器流行，没有人声",
+  "license": "CC0 1.0",
+  "source": "https://freemusicarchive.org/music/holiznacc0/power-pop/funky-pop/"
+ },
+ {
+  "id": "happy-dance",
+  "name": "Happy Dance",
+  "artist": "HoliznaCC0",
+  "file": "happy-dance.mp3",
+  "bpm": 120.01,
+  "first_beat": 0.015,
+  "sec": 155.9,
+  "genre": "流行、迪斯科、电子，没有人声",
+  "license": "CC0 1.0",
+  "source": "https://freemusicarchive.org/music/holiznacc0/power-pop/happy-dance-2/"
+ }
+]

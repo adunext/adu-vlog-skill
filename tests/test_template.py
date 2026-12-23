@@ -236,6 +236,109 @@ class Template(unittest.TestCase):
         self.assertLess(grey[24][1], .7)                       # 参考白不能顶到最亮
 
 
+class Music(unittest.TestCase):
+    def test_built_in_songs_are_really_there(self):
+        """自带的歌：文件在、能随便用、来源写清楚、够标准版用、拍子在模板要的范围里。"""
+        lo, hi = ONE['music']['bpm']
+        self.assertGreaterEqual(len(T.songs()), 2)
+        for s in T.songs():
+            f = T.song_path('自带:' + s['id'], '/没有这个地方')
+            self.assertTrue(f.is_file(), s['id'])
+            self.assertTrue(s['license'].startswith('CC0') and s['source'].startswith('https://') and s['artist'])
+            self.assertTrue(lo <= s['bpm'] <= hi)
+            self.assertGreater(s['sec'] - s['first_beat'], sum(x['bars']['standard'] for x in ONE['sections']) * ONE['beats_per_bar'] * 60 / s['bpm'])
+        self.assertEqual({f.name for f in T.MUSIC.glob('*.mp3')} - {s['file'] for s in T.songs()}, set())
+        with self.assertRaises(T.Problem):
+            T.song_path('自带:没有', '.')
+
+    def test_new_table_has_a_song(self):
+        m = T.blank(ONE)['music']
+        self.assertTrue(T.song_path(m['file'], '.').is_file())
+        self.assertTrue(m['bpm'])
+
+    def test_the_original_song_is_picked_up(self):
+        """把模板原来那首歌放进 music/我的/，出表的时候就用它；仓库里不带它。"""
+        here = T.MINE
+        with tempfile.TemporaryDirectory() as d:
+            T.MINE = Path(d)
+            try:
+                self.assertIsNone(T.right_song(ONE))
+                (Path(d) / '别的歌.mp3').write_bytes(b'x')
+                self.assertIsNone(T.right_song(ONE))
+                (Path(d) / 'Brown Eyed Girls - Abra_cadabra.m4a').write_bytes(b'x')
+                self.assertEqual(T.right_song(ONE).name, 'Brown Eyed Girls - Abra_cadabra.m4a')
+            finally:
+                T.MINE = here
+        self.assertIn('music/我的/', (T.MUSIC.parent / '.gitignore').read_text(encoding='utf-8'))
+
+    def test_your_own_song_comes_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            one = T.songs()[0]['file']
+            self.assertEqual(T.song_path(one, d), T.MUSIC / one)
+            (Path(d) / one).write_bytes(b'x')
+            self.assertEqual(T.song_path(one, d), Path(d) / one)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), '没有 ffmpeg')
+    def test_beat_numbers_match_the_files(self):
+        for s in T.songs():
+            bpm, first, _ = T.beat_of(T.MUSIC / s['file'])
+            self.assertAlmostEqual(bpm, s['bpm'], delta=.05)
+            step = 60 / bpm
+            off = abs(first - s['first_beat']) % step
+            self.assertLess(min(off, step - off), .03)
+
+
+class RealLife(unittest.TestCase):
+    """拿真实素材试剪时碰到的事。"""
+
+    def test_looking_back_a_few_minutes_is_fine(self):
+        job = filled()
+        a, b = shots(job, 'pack')[-1], shots(job, 'end')[0]
+        a['clock'], b['clock'] = '23:08', '23:01'
+        for s in shots(job, 'end')[1:]:
+            s['clock'] = ''
+        T.plan(job, ONE, info)
+
+    def test_dialogue_by_number(self):
+        """只写对白编号，素材、进出点、字幕、时间都带出来；前一句的尾巴不带进来。"""
+        say = [(1, 'a.mov', 2.0, 4.0, '你想做什么呀'), (2, 'a.mov', 4.02, 6.0, '我想做一个小碗'), (3, 'b.mov', 1.0, 2.0, '走吧')]
+        data = dict(lines=[dict(n=n, file=f, a=a, b=b, text=x, clock='20:24') for n, f, a, b, x in say])
+        job = dict(shots=[dict(line=[1, 2]), dict(line=2, say=['我想做小碗']), dict(line='', file='c.mov')])
+        T.from_lines(job, data)
+        a, b, c = job['shots']
+        self.assertEqual((a['file'], a['at'], a['keep'], a['sound'], a['clock']), ('a.mov', 1.8, [.2, 4.2], '对白', '20:24'))
+        self.assertEqual([(x['text'], x['at']) for x in a['say']], [('你想做什么呀', .2), ('我想做一个小碗', 2.22)])
+        self.assertGreaterEqual(b['at'], 3.97)
+        self.assertEqual((b['say'], c['file']), (['我想做小碗'], 'c.mov'))
+        for bad, text in (([1, 3], '拆成几镜'), (9, '清单里没有 9')):
+            with self.assertRaises(T.Problem) as e:
+                T.from_lines(dict(shots=[dict(line=bad)]), data)
+            self.assertIn(text, str(e.exception))
+
+    def test_stops_before_the_same_clip_is_used_again(self):
+        """同一条素材接着用两次，前一镜自己停在后一镜开始的地方。"""
+        job = filled()
+        a, b = shots(job, 'main')[:2]
+        b.update(file=a['file'], at=a['at'] + 2.0)
+        rows, *_ = T.plan(job, ONE, info)
+        x = next(r for r in rows if r['file'] == a['file'] and r['at'] == a['at'] and r['section'] == 'main')
+        self.assertLessEqual((x['end'] - x['start']) / T.FPS, 2.05)
+
+
+class Words(unittest.TestCase):
+    def test_words_on_the_picture(self):
+        """画面上的字不重叠，每一句都在，片名、时间、告别都有。"""
+        job = filled()
+        job['goodbye'] = '明天见'
+        rows, total, _ = T.plan(job, ONE, info)
+        w = T.on_screen(rows, job['title'])
+        self.assertTrue(all(a['end'] <= b['start'] for a, b in zip(w, w[1:])))
+        self.assertEqual((w[-1]['kind'], w[-1]['line'], w[-1]['end']), ('bye', '明天见', total))
+        self.assertIn(('title', '第一次做碗'), {(c['kind'], c['line']) for c in w})
+        self.assertTrue(any(c['clock'] for c in w))
+        self.assertEqual({x[2] for x in T.captions(rows, job['title'])}, {c['line'] for c in w} - {''})
+
+
 @unittest.skipUnless(shutil.which('ffmpeg'), '没有 ffmpeg')
 class Cut(unittest.TestCase):
     def test_rough_cut(self):

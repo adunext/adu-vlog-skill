@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 .DS_Store
+# 你自己的歌只留在自己电脑上
+music/我的/

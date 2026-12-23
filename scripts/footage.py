@@ -9,8 +9,12 @@ import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone  # noqa: F401  （timedelta 给 listen.py 用）
 from pathlib import Path
+
+for _s in (sys.stdout, sys.stderr):                                        # Windows 的命令行默认写不出中文
+    if hasattr(_s, 'reconfigure') and (_s.encoding or '').lower().replace('-', '') != 'utf8':
+        _s.reconfigure(encoding='utf-8', errors='replace')
 
 VIDEO = {'.mov', '.mp4', '.m4v', '.mts', '.m2ts', '.avi', '.mkv', '.webm', '.insv', '.3gp'}
 
@@ -97,6 +101,11 @@ def group(rows, gap):
     return out
 
 
+def part_of_day(t):
+    h = t.hour
+    return '凌晨' if h < 5 else '早上' if h < 9 else '上午' if h < 12 else '中午' if h < 14 else '下午' if h < 18 else '晚上'
+
+
 def clock(sec):
     return f'{int(sec // 60)}:{sec % 60:04.1f}'
 
@@ -114,8 +123,22 @@ def report(rows, bad, gap):
         L.append('')
     if bad:
         L += ['## 打不开的文件', ''] + [f'- {b}' for b in bad] + ['']
-    L += ['有没有人说话，这份清单看不出来，要听写以后才知道（references/dialogue.md）。', '']
+    L += ['有没有人说话，这份清单看不出来。下一步跑 listen.py，把对白听写出来。', '']
     return '\n'.join(L)
+
+
+def scan(root):
+    """→ (按拍摄时间排好、编了号的素材, 打不开的文件)。"""
+    files = sorted(f for f in root.rglob('*') if f.suffix.lower() in VIDEO and not f.name.startswith('.'))
+    try:
+        with ThreadPoolExecutor(4) as ex:
+            got = list(ex.map(probe, files))
+    except FileNotFoundError:
+        sys.exit('没有找到 ffprobe，先装 ffmpeg')
+    rows = sorted((dict(r, file=str(f.relative_to(root))) for f, r in got if r), key=lambda r: r['when'])
+    for i, r in enumerate(rows, 1):
+        r['id'] = f'c{i:03d}'
+    return rows, [str(f.relative_to(root)) for f, r in got if not r]
 
 
 def main():
@@ -127,18 +150,10 @@ def main():
     root = Path(a.folder).expanduser()
     if not root.is_dir():
         sys.exit(f'找不到文件夹：{root}')
-    files = sorted(f for f in root.rglob('*') if f.suffix.lower() in VIDEO and not f.name.startswith('.'))
-    if not files:
+    rows, bad = scan(root)
+    if not rows and not bad:
         sys.exit('这个文件夹里没有视频')
-    try:
-        with ThreadPoolExecutor(4) as ex:
-            got = list(ex.map(probe, files))
-    except FileNotFoundError:
-        sys.exit('没有找到 ffprobe，先装 ffmpeg')
-    rows = sorted((dict(r, file=str(f.relative_to(root))) for f, r in got if r), key=lambda r: r['when'])
-    for i, r in enumerate(rows, 1):
-        r['id'] = f'c{i:03d}'
-    text = report(rows, [str(f.relative_to(root)) for f, r in got if not r], a.gap)
+    text = report(rows, bad, a.gap)
     if a.out:
         Path(a.out).write_text(text, encoding='utf-8')
         print(f'{len(rows)} 段，写好了：{a.out}')
