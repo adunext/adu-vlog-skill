@@ -38,20 +38,20 @@ jobs:
       fail-fast: false
       matrix:
         tool: [openai-whisper, faster-whisper]
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: brew install ffmpeg
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg libttspico-utils
       - run: python -m pip install -q ${{ matrix.tool }}
       - name: 听一段合成的话
         run: |
           mkdir 素材
-          say -o a.aiff 'We wanted to make a bowl today. It did not work. So we made a star.'
-          ffmpeg -v error -f lavfi -i testsrc2=s=320x568:r=30 -i a.aiff -af 'adelay=1500:all=1,apad=pad_dur=2' -shortest -t 14 -c:v libx264 -metadata creation_time=2026-01-01T08:00:00Z 素材/a.mp4
+          pico2wave -l en-US -w a.wav 'We wanted to make a bowl today. It did not work. So we made a star.'
+          ffmpeg -v error -f lavfi -i testsrc2=s=320x568:r=30 -i a.wav -af 'adelay=1500:all=1,apad=pad_dur=2' -shortest -t 14 -c:v libx264 -metadata creation_time=2026-01-01T08:00:00Z 素材/a.mp4
           ffmpeg -v error -f lavfi -i testsrc2=s=320x568:r=30:d=6 -f lavfi -i anoisesrc=a=0.002:d=6 -shortest -c:v libx264 -metadata creation_time=2026-01-01T09:00:00Z 素材/b.mp4
           python scripts/listen.py 素材 --out 对白 --model base --language en
           cat 对白/对白清单.md
