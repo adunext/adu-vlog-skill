@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """清点一个文件夹里的 Vlog 素材：按真实拍摄时间排好，分出天和时段，标出要注意的地方。
 
-用法：python3 footage.py <素材文件夹> [--out footage.md] [--gap 90]
+用法：python3 footage.py <素材文件夹> [--out 素材清单.md] [--pictures 看素材] [--gap 90]
 需要 Python 3.8+ 和 ffmpeg（用到 ffprobe）。只读素材，不改动、不上传；不输出地点坐标。
 """
 import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone  # noqa: F401  （timedelta 给 listen.py 用）
 from pathlib import Path
@@ -68,9 +69,9 @@ def describe(info, mtime):
         w, h = h, w
     fps, top = ratio(v.get('avg_frame_rate')), ratio(v.get('r_frame_rate'))
     if fps and top and abs(top - fps) / top > .01:
-        notes.append('帧率不固定，先转成固定帧率')
+        notes.append('帧率不固定')
     if v.get('color_transfer') in ('arib-std-b67', 'smpte2084'):
-        notes.append('HDR，先转 SDR')
+        notes.append('HDR10，先转成普通视频' if v.get('color_transfer') == 'smpte2084' else 'HDR')
     if not any(s.get('codec_type') == 'audio' for s in streams):
         notes.append('没有声音')
     sec = float(fmt.get('duration') or v.get('duration') or 0)
@@ -141,10 +142,42 @@ def scan(root):
     return rows, [str(f.relative_to(root)) for f, r in got if not r]
 
 
+LOOK, PAGE = 5, 8                # 看素材的图：一条截几张，一张图放几条
+
+
+def pictures(root, rows, out):
+    """每条素材均匀截 5 张，8 条拼成一张图。挑空镜、看动作，看图比一条条打开快。返回每张图放了哪几条。"""
+    out.mkdir(parents=True, exist_ok=True)
+    fast = ['-hwaccel', 'videotoolbox'] if sys.platform == 'darwin' else []
+
+    def one(job):
+        f, sec, k, to = job
+        vf = 'scale=200:200:force_original_aspect_ratio=decrease,pad=200:200:(ow-iw)/2:(oh-ih)/2:color=0x202020,setsar=1,format=yuv420p'
+        for at in (sec * (k + .5) / LOOK, 0):
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y'] + fast + ['-ss', f'{at:.2f}', '-i', str(f), '-frames:v', '1', '-vf', vf, '-update', '1', str(to)],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if to.is_file():
+                return
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=0x202020:s=200x200', '-frames:v', '1', '-update', '1', str(to)], check=True)
+    said = []
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(one, [(root / r['file'], r['sec'], k, d / f'{i * LOOK + k:05d}.png') for i, r in enumerate(rows) for k in range(LOOK)]))
+        for p in range(0, len(rows), PAGE):
+            part = rows[p:p + PAGE]
+            f = out / f'{part[0]["id"]}-{part[-1]["id"]}.jpg'
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-start_number', str(p * LOOK), '-i', str(d / '%05d.png'), '-frames:v', '1',
+                            '-vf', f'tile={LOOK}x{len(part)}:padding=4', '-update', '1', '-q:v', '4', str(f)], check=True)
+            said.append(f.name)
+    return said
+
+
 def main():
     p = argparse.ArgumentParser(description='按拍摄时间清点 Vlog 素材')
     p.add_argument('folder')
     p.add_argument('--out', help='写到这个文件；不写就直接打印')
+    p.add_argument('--pictures', help='每条素材截 5 张，拼成图放进这个文件夹，用来挑空镜')
     p.add_argument('--gap', type=float, default=90, help='停拍超过多少分钟算新的时段，默认 90')
     a = p.parse_args()
     root = Path(a.folder).expanduser()
@@ -154,6 +187,10 @@ def main():
     if not rows and not bad:
         sys.exit('这个文件夹里没有视频')
     text = report(rows, bad, a.gap)
+    if a.pictures and rows:
+        got = pictures(root, rows, Path(a.pictures).expanduser())
+        text += f'\n看素材的图在 {a.pictures}：{"、".join(got)}。文件名是编号，一行一条，从上往下排；一行 {LOOK} 张，是这条素材的 10%、30%、50%、70%、90% 处。\n'
+        print(f'看素材的图：{len(got)} 张，放在 {a.pictures}。一行一条，从上往下按编号排')
     if a.out:
         Path(a.out).write_text(text, encoding='utf-8')
         print(f'{len(rows)} 段，写好了：{a.out}')

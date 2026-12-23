@@ -44,7 +44,7 @@ A Skill for AI assistants that edit vlogs. Pick a direction: edit from experienc
 
 再加开场设计、镜头挑选、收尾技巧。
 
-这四条不只是写在文档里。没确认类型、没听对白、没问那两个问题、卡点超过三成、字幕里有谁都没说过的话，方向一的脚本会停下来，不给出片。
+这四条不只是写在文档里。没确认类型、没听对白、没问那两个问题、卡点超过三成、字幕里有谁都没说过的话，方向一的脚本会停下来，不给出片（片名和最后黑底那两三个字它不查）。
 
 ## 模板 + 音乐
 
@@ -60,7 +60,7 @@ A Skill for AI assistants that edit vlogs. Pick a direction: edit from experienc
 ```sh
 python3 scripts/check.py --try                                  # 看电脑缺什么，再出一条十几秒的小样
 
-python3 scripts/footage.py 素材文件夹 --out 素材清单.md            # 清点素材
+python3 scripts/footage.py 素材文件夹 --out 素材清单.md --pictures 看素材   # 清点素材，截图拼成一张张大图
 python3 scripts/listen.py 素材文件夹 --out 对白                   # 听对白，出带编号的清单
 
 python3 scripts/story.py new 对白/对白.json 故事表.json --pick 1,2,4-6    # 方向一：挑好的对白排成故事表
@@ -70,6 +70,8 @@ python3 scripts/template.py list                                # 方向二：�
 python3 scripts/template.py new one-day 选镜表.json               # 出一张空的选镜表，歌已经填好
 python3 scripts/template.py cut 选镜表.json --out 成片 --preview    # 检查，出粗剪
 ```
+
+每次出片还会给一张 `看片.jpg`，隔一两秒一格，不用打开视频也能看个大概。
 
 都在你自己电脑上跑，只读素材，不改动，不上传，也不输出拍摄地点。
 

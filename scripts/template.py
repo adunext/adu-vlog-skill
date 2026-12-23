@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 
+sys.dont_write_bytecode = True                         # 不在 Skill 文件夹里留缓存
 import ink
 from footage import parse_time
 
@@ -31,6 +32,7 @@ HOME = Path(__file__).resolve().parents[1] / 'templates'
 FPS, RATE, W, H = 30, 48000, 1080, 1920
 SOUND = {                 # 声音类型：这一条的目标响度，音乐让开多少分贝
     '对白': (-18, 16), '回应': (-20, 12), '动作': (-23, 12), '环境': (-29, 6)}
+TYPES = {'旅行': 3.0, '日常': 4.0, '陪伴': 4.0, '运动': 1.5}      # 没说话的镜头，没写停几秒时停多久
 ASK = {'surprise': '哪一刻最意外？', 'feeling': '哪一刻最有感觉？'}
 SKIP = '跳过'
 SONG = -17                  # 没人说话时音乐多响。歌有响有轻，先量再压到这里，和人声的比例才稳
@@ -43,11 +45,32 @@ HELP = {
     'line': '对白清单里的编号，一镜里连着几句就写 [4, 5, 6]。写了它，file、at、keep、sound、say、clock 都不用填', 'file': '哪条素材。写全路径，或者从这张表所在的文件夹算起', 'at': '从素材的第几秒开始用', 'event': '这是哪件事，两三个字。必填',
     'why': '为什么选它。必填', 'clock': '几点，比如 07:20。正片第一镜必填；空着就是和上一镜同一个时间', 'sound': '要留的现场声：对白、回应、动作、环境。不留就空着',
     'keep': '那句话在这一镜里从第几秒到第几秒，比如 [0.2, 2.6]，从 at 算起。对白必填', 'hold': '这一镜最少停几秒，动作慢的填上。不填就由脚本分',
-    'say': '字幕，一句一条，15 个字以内', 'text': '预告里那个瞬间的字，两到四个字', 'quiet': '写 true，这一镜音乐停下来，全片一两次', 'up': '写 true，这一镜的字挪到上面。下面有脸或者有手的时候用', 'x、y': '横屏裁成竖屏时人在哪里，0 到 1，不填是正中间'}
+    'say': '字幕，一句一条，15 个字以内', 'text': '预告里那个瞬间的字，两到四个字。「点题」那一镜不用写，会放片名', 'quiet': '写 true，这一镜音乐停下来，全片一两次。别给最后一镜，后面没有时间让音乐回来', 'up': '写 true，这一镜的字挪到上面。下面有脸或者有手的时候用', 'x、y': '横屏裁成竖屏时人在哪里，0 到 1，不填是正中间'}
+
+
+FIELDS = {'section', 'role', 'line', 'file', 'at', 'event', 'why', 'clock', 'sound', 'keep', 'tail', 'hold', 'say', 'text', 'quiet', 'up', 'x', 'y'}
 
 
 class Problem(Exception):
     pass
+
+
+def up1(x):
+    """说「还差几秒」时往上取，不说「差 0.0 秒」。"""
+    return f'{math.ceil(round(x, 4) * 10) / 10:.1f}'
+
+
+def strangers(s, known):
+    """栏位名写错了要说，不然写了等于没写。中文名的栏位当备注，不管。"""
+    return [k for k in s if k.isascii() and k not in known]
+
+
+def right_type(job):
+    """先认清类型，还要用户点过头。"""
+    if job.get('type') not in TYPES:
+        yield '第一条：先认清类型。type 写旅行、日常、陪伴、运动里的一个'
+    if not str(job.get('type_ok') or '').strip():
+        yield '第一条：类型还没跟用户确认。说出你的判断和依据，把他的原话写进 type_ok'
 
 
 def ff(args, **k):
@@ -171,7 +194,7 @@ def blank(t, short=False):
         rows = min(s['shots'][1], max(s['shots'][0], len(roles), math.ceil(long / (s['seconds'][1] * .7))))      # 照着填满，就撑得满这一段
         while len(roles) < rows:
             roles.insert(len(s['roles']) // 2, '过程')
-        tips.append(f'{s["name"]}（{s["id"]}）：{s["shots"][0]}–{s["shots"][1]} 镜，一共约 {s["bars"]["short" if short else "standard"] * t["beats_per_bar"] * beat:.0f} 秒，单镜 {s["seconds"][0]:g}–{s["seconds"][1]:g} 秒，' +
+        tips.append(f'{s["name"]}（{s["id"]}）：{s["shots"][0]}–{s["shots"][1]} 镜，一共 {s["bars"]["short" if short else "standard"] * t["beats_per_bar"] * beat:.1f} 秒左右{"（写了 goodbye 的话，其中 0.9 秒留给黑底字）" if s["id"] == "end" else ""}，单镜 {s["seconds"][0]:g}–{s["seconds"][1]:g} 秒，' +
                     ('这一段不能少' if s.get('must') else '没拍到就把这几行都删掉'))
         for r in roles:
             one = dict(section=s['id'], role=r, file='', at=0, event='', why='')
@@ -181,7 +204,7 @@ def blank(t, short=False):
                 one = dict(section=s['id'], role=r, line='', file='', at=0, event='', why='')
                 one.update(clock='', sound='', keep=[], hold=0, say=[])
             shots.append(one)
-    return dict(怎么填=HELP, 配歌=f'{t["music"].get("song", "")} {t["music"]["note"]}'.strip(), 每段多长=tips, template=t['id'], length='short' if short else 'standard', title='', goodbye='',
+    return dict(怎么填=HELP, 配歌=f'{t["music"].get("song", "")} {t["music"]["note"]}'.strip(), 每段多长=tips, template=t['id'], type='', type_ok='', length='short' if short else 'standard', title='', goodbye='',
                 answers={k: '' for k in ASK}, lines='对白/对白.json', music=dict(file='自带:' + mine['id'], bpm=mine['bpm'], first_beat=mine['first_beat']) if mine else dict(file='', bpm=0, first_beat=0), shots=shots)
 
 
@@ -189,8 +212,19 @@ def blank(t, short=False):
 
 def before(x, data):
     """这一句从第几秒进：开口前留一点，但不带上前一句的尾巴。"""
-    last = max([y['b'] for y in data['lines'] if y['file'] == x['file'] and y['n'] != x['n'] and y['b'] <= x['a'] + .05] or [0])
-    return round(max(0, x['a'] - BEFORE, min(last, x['a'] - .05)), 2)
+    last = max([y['b'] for y in data['lines'] if y['file'] == x['file'] and y['n'] != x['n'] and y['b'] <= x['a'] + .05] or [-9])
+    return round(max(0, x['a'] - BEFORE, min((last + x['a']) / 2, x['a'] - .05)), 2)
+
+
+def after(x, data, end):
+    """这一句到第几秒出：说完多留一点，但不带进下一句。两句挨得近，就在中间断开。"""
+    first = min([y['a'] for y in data['lines'] if y['file'] == x['file'] and y['n'] != x['n'] and y['a'] >= x['b'] - .05] or [9e9])
+    return round(min(end, x['b'] + TAIL, max((first + x['b']) / 2, x['b'] + .05)), 2)
+
+
+def neat(text):
+    """画面上的字：逗号句号换成空一格，问号叹号留着。"""
+    return re.sub(r'\s*[，。；]\s*', ' ', str(text)).strip()
 
 
 def split(text, most=15):
@@ -220,7 +254,7 @@ def split(text, most=15):
 
 def from_lines(job, data):
     """镜头里写了 line（对白清单的编号，可以一次写几句），素材、进出点、字幕、时间都从对白.json 里带出来。"""
-    by, bad = {x['n']: x for x in data['lines']}, []
+    by, bad, warn = {x['n']: x for x in data['lines']}, [], []
     for n, s in enumerate(job['shots'], 1):
         want = s.get('line')
         if want in (None, '', []):
@@ -234,7 +268,9 @@ def from_lines(job, data):
             bad.append(f'第 {n} 镜的几句话不在同一条素材里，拆成几镜')
             continue
         at = before(xs[0], data)
-        s.update(file=xs[0]['file'], at=at, keep=[round(xs[0]['a'] - at, 2), round(xs[-1]['b'] - at, 2)], sound='对白', clock=s.get('clock') or xs[0]['clock'])
+        if s.get('at') or s.get('keep'):
+            warn.append(f'第 {n} 镜写了 line，它的 at、keep 不算数，按那句话的起止来。想自己定，就把 line 去掉，写 file')
+        s.update(tail=round(after(xs[-1], data, 9e9) - xs[-1]['b'], 2), file=xs[0]['file'], at=at, keep=[round(xs[0]['a'] - at, 2), round(xs[-1]['b'] - at, 2)], sound='对白', clock=s.get('clock') or xs[0]['clock'])
         if not s.get('say'):
             s['say'] = []
             for x in xs:
@@ -243,6 +279,7 @@ def from_lines(job, data):
                     s['say'].append(dict(text=p, at=round(x['a'] - at + (x['b'] - x['a']) * i / len(part), 2)))
     if bad:
         raise Problem('\n'.join(bad))
+    return warn
 
 
 # ---------- 检查和排时间 ----------
@@ -305,7 +342,7 @@ def called(n, sec, s):
 
 def plan(job, t, info):
     """info(file) → dict(sec, video, audio, hdr, when)。返回 (每一镜, 总帧数, 提醒)；有不对的地方抛 Problem，一次说全。"""
-    bad, warn, rows = [], [], []
+    bad, warn, rows = list(right_type(job)), [], []
     for k, q in ASK.items():
         if not str(job.get('answers', {}).get(k, '')).strip():
             bad.append(f'还没问用户：「{q}」。问完把原话写进 answers.{k}；他不想答就写「{SKIP}」')
@@ -323,6 +360,8 @@ def plan(job, t, info):
     for n, s in enumerate(job['shots'], 1):
         if s.get('section') not in ids:
             bad.append(f'第 {n} 镜写了模板里没有的段落：{s.get("section")}')
+        if strangers(s, FIELDS):
+            bad.append(f'第 {n} 镜有不认识的栏位：{"、".join(strangers(s, FIELDS))}。是不是写错了')
     groups = [[(n, s) for n, s in enumerate(job['shots'], 1) if s.get('section') == i] for i in ids]
     if [n for g in groups for n, _ in g] != sorted(n for g in groups for n, _ in g):
         bad.append('选镜表的段落顺序和模板不一样')
@@ -351,7 +390,7 @@ def plan(job, t, info):
             bad.append(f'{name}缺：' + '、'.join(r for r, w in zip(sec['roles'], where) if w is None) + f'。{sec["missing"]}')
         elif where != sorted(where):
             bad.append(f'{name}的先后不对，应该是 ' + ' → '.join(sec['roles']))
-        low, high, heavy, ok = [], [], [], True
+        low, high, most, heavy, ok = [], [], [], [], True
         for n, s in group:
             f, me = s.get('file'), called(n, sec, s)
             if not f:
@@ -377,7 +416,7 @@ def plan(job, t, info):
             if keep:
                 if not 0 <= keep[0] < keep[1]:
                     bad.append(f'{me}的 keep 写反了')
-                need = max(need, keep[1], min(keep[1] + TAIL, room / FPS))
+                need = max(need, keep[1], min(keep[1] + s.get('tail', TAIL), room / FPS))
                 if s.get('sound') == '对白' and keep[0] < .15 and at >= .2 and not s.get('line'):
                     warn.append(f'{me}一开头就在说话，听着会像少了半个字。at 往前挪 0.2 秒，keep 跟着加 0.2')
             elif s.get('sound') == '对白':
@@ -392,6 +431,7 @@ def plan(job, t, info):
                 ok = False
             low.append(l)
             high.append(h)
+            most.append(max(l, min(room, round(h * 1.25))))
             heavy.append(1.0 if sec['cut'] == 'beat' else 1.6 if s.get('sound') or s.get('role') in ('完成', '结果') else 1.0)
             if s.get('quiet') and not s.get('sound'):
                 bad.append(f'{me}写了 quiet，要同时写 sound：音乐停了，得有声音留下来')
@@ -422,7 +462,7 @@ def plan(job, t, info):
                 k = minutes(c)
                 if k is not None:
                     k += 1440 if k < 240 <= last else 0                          # 过了零点还是这一天
-                    if k < last - SLACK:
+                    if k < last - SLACK and not when:                            # 文件里有时间的，下面按文件的查
                         bad.append(f'{me}的时间倒着走了：{c}')
                     last = max(last, k)
                     off = abs(when.hour * 60 + when.minute - k % 1440) if when else 0
@@ -437,12 +477,14 @@ def plan(job, t, info):
             continue
         bye = round(.9 * FPS) if sec['id'] == 'end' and job.get('goodbye') else 0      # 最后留给黑底字
         b -= bye
+        if sum(high) < b - a:                                                   # 差一点点，每镜多停一会儿就够了
+            high = most
         got = share(b - a, low, high, heavy)
         if got is None:
             if sum(low) > b - a:
-                bad.append(f'{name}只有 {(b - a) / FPS:.1f} 秒，选的话和动作要 {sum(low) / FPS:.1f} 秒，多了 {(sum(low) - b + a) / FPS:.1f} 秒。拿掉一镜，或者把一句话挪到别的段')
+                bad.append(f'{name}只有 {(b - a) / FPS:.1f} 秒，选的话和动作要 {sum(low) / FPS:.1f} 秒，多了 {up1((sum(low) - b + a) / FPS)} 秒。拿掉一镜，或者把一句话挪到别的段')
             else:
-                bad.append(f'{name}有 {(b - a) / FPS:.1f} 秒，现在的镜头最多撑 {sum(high) / FPS:.1f} 秒，还差 {(b - a - sum(high)) / FPS:.1f} 秒。再补一两镜，或者换长一点的')
+                bad.append(f'{name}有 {(b - a) / FPS:.1f} 秒，现在的镜头最多撑 {sum(high) / FPS:.1f} 秒，还差 {up1((b - a - sum(high)) / FPS)} 秒。再补一两镜，或者换长一点的')
             continue
         cuts, x = [], a
         for g in got[:-1]:
@@ -502,6 +544,10 @@ def stamp(f, comma=False):
 
 
 def lines(rows, title):
+    return [dict(x, line=neat(x['line'])) for x in all_lines(rows, title)]
+
+
+def all_lines(rows, title):
     """每一句字：从第几帧到第几帧、写什么、是哪一种（正文、预告的词、片名、告别）、放不放上面。"""
     out = []
     for r in rows:
@@ -530,17 +576,33 @@ def captions(rows, title):
 
 def on_screen(rows, title):
     """画面上每一刻的字：正文和时间叠在一起，按先后排好，不重叠。"""
-    say, when = lines(rows, title), clocks(rows)
-    cuts = sorted({x[k] for x in say for k in ('start', 'end')} | {t for c in when for t in c[:2]})
     ups = [(r['start'], r['end']) for r in rows if r.get('up')]
+    return stack(lines(rows, title), clocks(rows), ups)
+
+
+def stack(say, when, ups=()):
+    """把时间叠到字的上面。时间和那句话一起出来，免得时间先在下面，话一出来又被顶上去。"""
+    say, on = sorted(say, key=lambda x: x['start']), []
+    for a, b, t in when:
+        now = next((x for x in say if x['start'] <= a < x['end']), None)
+        soon = next((x for x in say if a < x['start'] < b), None)
+        if now is None and soon:
+            a, b = (a, soon['start']) if soon['start'] - a >= FPS else (soon['start'], min(soon['end'], soon['start'] + b - a))
+        elif now and now['end'] < b and not any(x['start'] == now['end'] for x in say) and now['end'] - a >= FPS * .8:
+            b = now['end']
+        if on:
+            on[-1] = (on[-1][0], min(on[-1][1], a), on[-1][2])
+        on.append((a, b, t))
+    when = on
+    cuts = sorted({x[k] for x in say for k in ('start', 'end')} | {t for c in when for t in c[:2]})
     out = []
     for a, b in zip(cuts, cuts[1:]):
         x = next((x for x in say if x['start'] <= a and b <= x['end']), None)
         c = next((c[2] for c in when if c[0] <= a and b <= c[1]), '')
         if not x and not c:
             continue
-        one = dict(start=a, end=b, line=x['line'] if x else '', clock=c, kind=x['kind'] if x else 'say', up=x['up'] if x else any(p <= a < q for p, q in ups))
-        if out and out[-1]['end'] == a and all(out[-1][k] == one[k] for k in ('line', 'clock', 'kind', 'up')):
+        one = dict(x or dict(line='', kind='say', up=any(p <= a < q for p, q in ups)), start=a, end=b, clock=c)
+        if out and out[-1]['end'] == a and all(out[-1].get(k) == one.get(k) for k in ('line', 'clock', 'kind', 'up', 'under')):
             out[-1]['end'] = b
         else:
             out.append(one)
@@ -605,7 +667,7 @@ def duck(rows, total, song=None):
 def heard_part(r):
     a, b = r['start'] / FPS, r['end'] / FPS
     if r.get('keep'):
-        return max(a, a + r['keep'][0] - .1), min(b, a + r['keep'][1] + TAIL)
+        return max(a, a + r['keep'][0] - .1), min(b, a + r['keep'][1] + r.get('tail', TAIL))
     return a, b
 
 
@@ -680,6 +742,14 @@ def loudness(path):
     return float(m[-1])
 
 
+def sheet(film, out, total):
+    """把成片隔一两秒截一张，拼成一张图。字有没有挡脸、画面对不对，看这一张就知道大概。"""
+    step = max(1.5, total / FPS / 60)
+    n = max(1, math.ceil(total / FPS / step))
+    ff(['-i', str(film), '-vf', f'fps=1/{step:.3f}:start_time=0:round=up,scale=180:-2,tile=10x{-(-n // 10)}:padding=4', '-frames:v', '1', '-update', '1', '-q:v', '4', str(out)])
+    return step
+
+
 def cut(job, rows, total, out, music, cues=(), sounds=None, song=None):
     """rows 是画面，sounds 是要留的声音（不给就从 rows 里找），cues 是画面上的字。返回字是怎么放上去的。"""
     sounds = [r for r in rows if r.get('sound') and r.get('section') != 'teaser'] if sounds is None else sounds
@@ -749,13 +819,15 @@ def work(a, make):
         if f not in seen:
             seen[f] = probe(full(f)) if full(f).is_file() else None
         return seen[f]
+    more = []
     if any(s.get('line') not in (None, '', []) for s in job['shots']):
         listed = Path(job.get('lines') or '对白/对白.json').expanduser()
         listed = listed if listed.is_absolute() else src.parent / listed
         if not listed.is_file():
             raise Problem(f'镜头里写了 line，可是找不到 {listed}。先跑 listen.py，再把它的位置写进 lines')
-        from_lines(job, json.loads(listed.read_text(encoding='utf-8')))
+        more = from_lines(job, json.loads(listed.read_text(encoding='utf-8')))
     rows, total, warn = plan(job, t, info)
+    warn = more + warn
     for r in rows:
         r.update(path='' if r.get('black') else str(full(r['file'])), hdr=not r.get('black') and seen[r['file']]['hdr'])
     music = job['music'].get('file')
@@ -780,7 +852,7 @@ def work(a, make):
     if make:
         size(getattr(a, 'preview', False))
         note = cut(job, rows, total, out, tune, [] if getattr(a, 'no_text', False) else on_screen(rows, job.get('title', '')))
-    print(f'{len(rows)} 镜，{stamp(total)}，放在 {out}：' + '、'.join(['时间表.md', '字幕.srt', '时间字幕.srt'] + ([f'粗剪.mp4（{note}）'] if make else [])))
+    print(f'{len(rows)} 镜，{stamp(total)}，放在 {out}：' + '、'.join(['时间表.md', '字幕.srt', '时间字幕.srt'] + ([f'粗剪.mp4（{note}）', f'看片.jpg（每 {sheet(out / "粗剪.mp4", out / "看片.jpg", total):.1f} 秒截一张，从左到右）'] if make else [])))
 
 
 def main():

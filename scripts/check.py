@@ -4,6 +4,7 @@
   python3 check.py          只看，不装任何东西
   python3 check.py --try    再用生成的画面和自带的歌走一遍，出一条十几秒的小样，确认真的能出片
 """
+import argparse
 import json
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ from pathlib import Path
 if sys.version_info < (3, 8):
     sys.exit('Python 太旧了，要 3.8 以上：https://www.python.org/downloads/')
 
+sys.dont_write_bytecode = True
 import ink
 import listen
 import template as T
@@ -35,7 +37,7 @@ def look():
     e = listen.engine()
     out.append((bool(e), f'听写：{e}' if e else '没有听写工具，听不了对白。装一个：python3 -m pip install -U openai-whisper；或者用别的工具出好字幕，加 --from'))
     h = ink.how()
-    out.append((bool(h), f'画字：{h}' if h else '画不了字，粗剪的字幕会放成可以开关的字幕轨。想直接看到字：装 Chrome 或 Edge，或者 python3 -m pip install pillow'))
+    out.append((bool(h), f'字能直接放到画面上（用{" Chrome 或 Edge 这类" if h == "浏览器" else " "}{h}画）' if h else '画不了字，粗剪的字幕会放成可以开关的字幕轨。想直接看到字：装 Chrome 或 Edge，或者 python3 -m pip install pillow'))
     return out
 
 
@@ -54,7 +56,7 @@ def attempt():
         job = dict(type='日常', type_ok='试一下', story='装好以后试着出一条片子', title='试一下', goodbye='能用了', answers=dict(surprise='跳过', feeling='跳过'),
                    music=dict(file='自带:' + song['id'], bpm=song['bpm'], first_beat=song['first_beat']), lines='对白.json',
                    shots=[dict(part=p, line=i + 1, why='试') for i, p in enumerate(story.PARTS[1:])])
-        job['shots'][2]['quiet'] = True
+        job['shots'][2].update(quiet=True, sec=4.5)
         (d / '表.json').write_text(json.dumps(job), encoding='utf-8')
         out = Path('vlog-试片').resolve()
         story.work(type('A', (), dict(job=str(d / '表.json'), out=str(out), preview=True, no_text=False))(), True)
@@ -62,19 +64,22 @@ def attempt():
 
 
 def main():
+    p = argparse.ArgumentParser(description='看看这台电脑缺什么，缺了怎么装。只看，不装任何东西')
+    p.add_argument('--try', dest='trial', action='store_true', help='再出一条十几秒的小样，放在当前文件夹的 vlog-试片 里，看完可以删')
+    a = p.parse_args()
     got = look()
     for ok, text in got:
         print(('✓ ' if ok else '✗ ') + text)
     if not (got[0][0] and got[1][0]):
         sys.exit('\n先把 ffmpeg 装好，再跑一次。')
-    if '--try' in sys.argv:
+    if a.trial:
         print()
         try:
             print(f'\n试片出来了，打开看看有没有画面、声音和字：{attempt()}')
         except T.Problem as e:
             sys.exit(f'试片没出来：{e}')
     else:
-        print('\n能出片。' + ('' if all(x[0] for x in got) else '打 ✗ 的不装也行，只是那一步要换别的办法。') + '想试一遍：python3 check.py --try')
+        print('\n能出片。' + ('' if all(x[0] for x in got) else '打 ✗ 的不装也行，只是那一步要换别的办法。') + '想试一遍：在后面加 --try')
 
 
 if __name__ == '__main__':

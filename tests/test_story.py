@@ -159,6 +159,41 @@ class Story(unittest.TestCase):
         self.assertIn(SAY[0], [c['line'] for c in S.spoken(raw)])
         self.assertTrue(all(c.get('under') is not None for c in S.together(raw) if c['kind'] == 'title'))
 
+    def test_two_lines_in_a_row(self):
+        """一问一答挨得很近，两句都能用，声音不重、不漏。"""
+        for gap in (0, .05, .3, .6, 2):
+            d = data()
+            d['lines'][1].update(file='0.mov', a=4.0 + gap, b=6.0 + gap)
+            j = job()
+            j['shots'][1]['part'] = '起因'
+            j['shots'].insert(2, dict(part='小事', file='7.mov', at=1, sec=3, why='空镜'))
+            j['file_time'] = False
+            pics, *_ = S.plan(j, d, info)
+            a, b = pics[0], pics[1]
+            self.assertLess(a['at'] + (a['end'] - a['start']) / T.FPS - b['at'], .15, gap)
+        d['lines'][1].update(file='0.mov', a=5.0, b=7.0)
+        j['shots'].insert(1, dict(part='起因', file='0.mov', at=4.1, sec=.6, why='说完接着看他'))
+        S.plan(j, d, info)                                                                       # 说完马上接同一条的画面，尾巴自己收短
+
+    def test_clock_on_the_picture(self):
+        j = job()
+        j['shots'][0]['clock'] = True
+        d = data()
+        d['lines'][0]['clock'] = '08:00'
+        *_, more = S.plan(j, d, info)
+        self.assertEqual(more['clocks'], [(0, 60, '08:00')])
+        j['shots'][0]['clock'] = '傍晚'
+        self.assertEqual(S.plan(j, d, info)[-1]['clocks'][0][2], '傍晚')
+        j['shots'][0]['clock'] = '12:30'
+        self.wrong(j, '文件是 08:00 拍的')
+
+    def test_small_things(self):
+        j = job()
+        j['asks_ok'] = '跳过'
+        self.assertEqual(S.plan(j, data(), info)[-1]['asks'], [])                                  # 问过了就不再提醒
+        j['shots'][0]['quite'] = True
+        self.wrong(j, '不认识的栏位：quite')
+
     def test_new_table(self):
         d = data()
         self.assertEqual(S.numbers('1,3-5、6', d), [1, 3, 4, 5, 6])
@@ -242,6 +277,9 @@ class WholeWay(unittest.TestCase):
             code, text = run(here / 'listen.py', '素材', '--out', '对白', '--from', '字幕')
             self.assertEqual(code, 0, text)
             self.assertIn('好大的雪', (d / '对白' / '对白清单.md').read_text(encoding='utf-8'))
+            code, text = run(here / 'footage.py', '素材', '--out', '清单.md', '--pictures', '看素材')
+            self.assertEqual(code, 0, text)
+            self.assertTrue((d / '看素材' / 'c001-c005.jpg').is_file())
             code, text = run(here / 'story.py', 'new', '对白/对白.json', '故事表.json', '--pick', '1-5')
             self.assertEqual(code, 0, text)
             code, text = run(here / 'story.py', 'cut', '故事表.json', '--out', '成片')
@@ -259,6 +297,8 @@ class WholeWay(unittest.TestCase):
             m = T.probe(film)
             self.assertTrue(m['video'] and m['audio'])
             self.assertAlmostEqual(T.loudness(film), -14, delta=1.5)
+            self.assertTrue((d / '成片' / '看片.jpg').stat().st_size > 2000)
+            self.assertFalse((here / '__pycache__').exists() and any((here / '__pycache__').glob('story.*')))
             if ink.how():                                              # 字真的画上去了：黑底那一屏不全是黑的
                 raw = T.ff(['-ss', f'{m["sec"] - .5:.2f}', '-i', str(film), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])
                 self.assertGreater(max(raw), 180)

@@ -25,7 +25,7 @@ def info(f):
 def filled(short=True):
     """一张填好的表：每一镜用不同的素材，时间往前走。"""
     job = T.blank(ONE, short)
-    job.update(title='第一次做碗', answers=dict(surprise='碗塌了', feeling='跳过'), music=dict(file='歌.mp3', bpm=128, first_beat=0))
+    job.update(title='第一次做碗', type='日常', type_ok='对', answers=dict(surprise='碗塌了', feeling='跳过'), music=dict(file='歌.mp3', bpm=128, first_beat=0))
     for i, s in enumerate(job['shots']):
         s.update(file=f'{i}.mov', at=1, why='看得清', event=f'事{i % 4}')
         if s['section'] != 'teaser':
@@ -100,6 +100,9 @@ class Template(unittest.TestCase):
             with self.subTest(text):
                 self.wrong(job, text)
         case('时间倒着走', lambda j: shots(j, 'end')[-1].update(clock='06:00'))
+        case('先认清类型', lambda j: j.update(type=''))
+        case('类型还没跟用户确认', lambda j: j.update(type_ok=''))
+        case('不认识的栏位：sond', lambda j: shots(j, 'main')[0].update(sond='动作'))
         case('没写时间', lambda j: shots(j, 'start')[0].update(clock=''))
         case('用了同一段素材', lambda j: shots(j, 'main')[1].update(file=shots(j, 'main')[0]['file']))
         case('预告里有、正片里没有', lambda j: shots(j, 'teaser')[0].update(event='没拍的事'))
@@ -158,7 +161,7 @@ class Template(unittest.TestCase):
         job = filled()
         job['shots'] = [s for s in job['shots'] if s['section'] not in ('ready', 'shift', 'pack')]
         rows, total, warn = T.plan(job, ONE, info)
-        self.assertEqual(total, round((34 - 3 - 2 - 2) * 4 * 60 / 128 * T.FPS))
+        self.assertEqual(total, round((34 - 2 - 2 - 2) * 4 * 60 / 128 * T.FPS))
         self.assertEqual(sum('整段拿掉' in w for w in warn), 3)
         for a, b in zip(rows, rows[1:]):
             self.assertEqual(a['end'], b['start'])
@@ -308,12 +311,35 @@ class RealLife(unittest.TestCase):
         a, b, c = job['shots']
         self.assertEqual((a['file'], a['at'], a['keep'], a['sound'], a['clock']), ('a.mov', 1.8, [.2, 4.2], '对白', '20:24'))
         self.assertEqual([(x['text'], x['at']) for x in a['say']], [('你想做什么呀', .2), ('我想做一个小碗', 2.22)])
-        self.assertGreaterEqual(b['at'], 3.97)
+        self.assertGreaterEqual(b['at'], 3.96)
+        self.assertLess(T.heard_part(dict(start=0, end=300, at=1.8, keep=a['keep'], tail=a['tail']))[1], 4.6)
+        one = dict(shots=[dict(line=1, at=5)])
+        self.assertIn('不算数', T.from_lines(one, data)[0])
+        self.assertLess(one['shots'][0]['tail'], .06)                          # 下一句紧跟着，尾巴只留一点点，不漏进它的头一个字
         self.assertEqual((b['say'], c['file']), (['我想做小碗'], 'c.mov'))
         for bad, text in (([1, 3], '拆成几镜'), (9, '清单里没有 9')):
             with self.assertRaises(T.Problem) as e:
                 T.from_lines(dict(shots=[dict(line=bad)]), data)
             self.assertIn(text, str(e.exception))
+
+    def test_a_little_short_is_fine(self):
+        """差零点几秒，每镜多停一会儿补上，不来回折腾；差得多才说，而且不说「差 0.0 秒」。"""
+        job, sec = filled(), next(s for s in ONE['sections'] if s['id'] == 'pack')
+        need = sec['bars']['short'] * 4 * 60 / 128
+        g = shots(job, 'pack')
+        for s in g[2:]:
+            job['shots'].remove(s)
+        self.assertLess(2 * sec['seconds'][1] * .6, need)
+        T.plan(job, ONE, info)
+        self.assertEqual((T.up1(.004), T.up1(.2), T.up1(1.31)), ('0.1', '0.2', '1.4'))
+
+    def test_clock_comes_with_the_words(self):
+        """时间和那句话一起出来，不会先在下面、再被顶上去。"""
+        say = [dict(start=6, end=80, line='走吧', kind='say', up=False)]
+        w = T.stack(say, [(0, 60, '07:20')])
+        self.assertEqual([(c['start'], c['line'], c['clock']) for c in w], [(6, '走吧', '07:20'), (66, '走吧', '')])
+        w = T.stack([dict(say[0], start=45)], [(0, 60, '07:20')])
+        self.assertEqual([(c['start'], c['end'], c['line'], c['clock']) for c in w], [(0, 45, '', '07:20'), (45, 80, '走吧', '')])
 
     def test_stops_before_the_same_clip_is_used_again(self):
         """同一条素材接着用两次，前一镜自己停在后一镜开始的地方。"""

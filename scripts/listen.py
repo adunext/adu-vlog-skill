@@ -20,6 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 import footage
 
 NOISE = re.compile(r'字幕(由|制作|提供|志愿)|谢谢(观看|收看|大家观看)|请不吝|点赞.{0,4}订阅|订阅.{0,6}(频道|转发)|明镜|Amara|Thank(s| you) for watching|Subtitles? by', re.I)
@@ -115,7 +116,11 @@ def hear(wav, tool, model, language):
         if _fast is None:
             from faster_whisper import WhisperModel
             _fast = WhisperModel(model, compute_type='int8')
-        got, _ = _fast.transcribe(str(wav), language=language, vad_filter=True, condition_on_previous_text=False, word_timestamps=True)
+        import wave                                                          # 自己读声音再交给它：它读文件的那一步，碰上新版的依赖会出错
+        import numpy
+        with wave.open(str(wav)) as w:
+            voice = numpy.frombuffer(w.readframes(w.getnframes()), dtype=numpy.int16).astype(numpy.float32) / 32768
+        got, _ = _fast.transcribe(voice, language=language, vad_filter=True, condition_on_previous_text=False, word_timestamps=True)
         return by_word([dict(start=s.start, end=s.end, text=s.text, words=[dict(start=w.start, end=w.end, word=w.word) for w in s.words or []]) for s in got])
     if tool == 'mlx-whisper':
         import mlx_whisper
@@ -212,12 +217,18 @@ def listing(data):
             L += ['', f'## {x["day"]} {x["part"]}', '']
             now = head
         L.append(f'{x["n"]}. `{x["clock"]}` {x["text"]}' + ('　（没把握，听一下）' if x['doubt'] else '') + f'　— {x["clip"]} {x["a"]:.1f}–{x["b"]:.1f} 秒')
+    lost = [c for c in data['clips'] if c.get('lost')]
+    if lost:
+        L += ['', '## 有声音，但没有字幕', '', '不知道里面有没有人说话。有的话，补一份同名字幕再来一次。', '']
+        L += [f'- `{c["clock"]}` {c["id"]} {Path(c["file"]).name} · {c["sec"]:.0f} 秒' for c in lost]
     mute = [c for c in data['clips'] if not c['lines']]
     if mute:
         name = {c['file']: c['id'] for c in mute}
         if data['asks']:
             L += ['', '## 这几处没人说话，像是有故事', '', '先别当废片，想起什么就说一句。', '']
             L += [f'- {x["day"]} {x["ask"]}（{"、".join(name[f] for f in x["files"])}）' for x in data['asks']]
+        mute = [c for c in mute if not c.get('lost')]
+    if mute:
         L += ['', '## 没有人说话的素材', '']
         L += [f'- `{c["clock"]}` {c["id"]} {Path(c["file"]).name} · {c["sec"]:.0f} 秒' for c in mute]
     return '\n'.join(L) + '\n'
@@ -242,7 +253,7 @@ def maybe_story(clips):
             asks.append(dict(weight=c['sec'] / 8, clock=c['clock'], day=c['day'], files=[c['file']], ask=f'一口气拍了 {c["sec"]:.0f} 秒，没人说话。是在等哪一下？'))
         if len(r) >= 3:
             asks.append(dict(weight=len(r), clock=r[0]['clock'], day=r[0]['day'], files=[c['file'] for c in r],
-                             ask=f'{r[0]["clock"]} 到 {r[-1]["clock"]} 连着拍了 {len(r)} 段，都没说话。当时在做什么，还是在等什么？'))
+                             ask=f'{r[0]["clock"]} 到 {r[-1]["clock"]} 连着拍了 {len(r)} 段，{"都没有字幕" if any(c.get("lost") for c in r) else "都没说话"}。当时在做什么，还是在等什么？'))
         elif r and (r[0]['minute'] < 6 * 60 or r[0]['minute'] >= 23 * 60):
             asks.append(dict(weight=2.5, clock=r[0]['clock'], day=r[0]['day'], files=[c['file'] for c in r], ask=f'{r[0]["clock"]} 还在拍，那会儿怎么了？'))
     best = sorted(asks, key=lambda x: -x['weight'])[:3]
@@ -282,7 +293,7 @@ def main():
     clips, lines, lost = [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for k, r in enumerate(rows, 1):
-            f, got = root / r['file'], []
+            f, got, gone = root / r['file'], [], False
             db = loud(f)
             if a.subs:
                 s = subs.get(f.stem.lower()) or subs.get(f.name.lower())
@@ -290,6 +301,7 @@ def main():
                     got = read_subs(s.read_text(encoding='utf-8', errors='replace'))
                 elif db:
                     lost.append(f.name)
+                    gone = True
             elif db and max(db) > -50:
                 wav = Path(tmp) / f'{k}.wav'
                 subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(f), '-map', '0:a:0', '-ac', '1', '-ar', '16000', str(wav)], check=True)
@@ -298,7 +310,7 @@ def main():
                 print(f'{k}/{len(rows)} {f.name}：{len(got)} 句', flush=True)
             got = tidy([(x, min(y, r['sec']), t) for x, y, t in got if x < r['sec']], db)
             w = r['when']
-            clips.append(dict(id=r['id'], file=str(f), sec=round(r['sec'], 2), day=f'{w:%m-%d}', clock=f'{w:%H:%M}', minute=w.hour * 60 + w.minute, lines=len(got)))
+            clips.append(dict(id=r['id'], file=str(f), sec=round(r['sec'], 2), day=f'{w:%m-%d}', clock=f'{w:%H:%M}', minute=w.hour * 60 + w.minute, lines=len(got), lost=gone))
             for x, y, t, doubt in got:
                 at = w + footage.timedelta(seconds=x)
                 lines.append(dict(n=len(lines) + 1, clip=r['id'], file=str(f), a=x, b=y, text=t, day=f'{at:%m-%d}', clock=f'{at:%H:%M}', part=footage.part_of_day(at), doubt=doubt))
@@ -308,7 +320,7 @@ def main():
     (out / '对白.json').write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
     (out / '对白清单.md').write_text(listing(data), encoding='utf-8')
     if lost:
-        print('留意：这几条有声音，但没有找到同名的字幕：' + '、'.join(lost[:12]) + (f' 等 {len(lost)} 条' if len(lost) > 12 else ''))
+        print(f'有 {len(lost)} 条有声音、没有同名的字幕，清单里单独列出来了。确实没人说话的，不用管')
     if bad:
         print('留意：打不开 ' + '、'.join(bad[:8]))
     if not lines:
