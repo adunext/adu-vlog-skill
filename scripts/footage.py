@@ -2,6 +2,7 @@
 """清点一个文件夹里的 Vlog 素材：按真实拍摄时间排好，分出天和时段，标出要注意的地方。
 
 用法：python3 footage.py <素材文件夹> [--out 素材清单.md] [--pictures 看素材] [--gap 90]
+      python3 footage.py <素材文件夹> --pictures 细看 --only c012,c015     这几条一秒一格
 需要 Python 3.8+ 和 ffmpeg（用到 ffprobe）。只读素材，不改动、不上传；不输出地点坐标。
 """
 import argparse
@@ -145,31 +146,61 @@ def scan(root):
 LOOK, PAGE = 5, 8                # 看素材的图：一条截几张，一张图放几条
 
 
-def pictures(root, rows, out):
-    """每条素材均匀截 5 张，8 条拼成一张图。挑空镜、看动作，看图比一条条打开快。返回每张图放了哪几条。"""
-    out.mkdir(parents=True, exist_ok=True)
+def shoot(jobs, folder, w, h):
+    """每个 (文件, 第几秒) 截一张，存成 00000.png、00001.png……截不到的留一格空的。"""
     fast = ['-hwaccel', 'videotoolbox'] if sys.platform == 'darwin' else []
+    vf = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x202020,setsar=1,format=yuv420p'
 
     def one(job):
-        f, sec, k, to = job
-        vf = 'scale=200:200:force_original_aspect_ratio=decrease,pad=200:200:(ow-iw)/2:(oh-ih)/2:color=0x202020,setsar=1,format=yuv420p'
-        for at in (sec * (k + .5) / LOOK, 0):
+        i, (f, sec) = job
+        to = folder / f'{i:05d}.png'
+        for at in (sec, max(0, sec - .3), 0):
             subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y'] + fast + ['-ss', f'{at:.2f}', '-i', str(f), '-frames:v', '1', '-vf', vf, '-update', '1', str(to)],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             if to.is_file():
                 return
-        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=0x202020:s=200x200', '-frames:v', '1', '-update', '1', str(to)], check=True)
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=0x202020:s={w}x{h}', '-frames:v', '1', '-update', '1', str(to)], check=True)
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(one, enumerate(jobs)))
+
+
+def tile(folder, first, across, down, to):
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-start_number', str(first), '-i', str(folder / '%05d.png'), '-frames:v', '1',
+                    '-vf', f'tile={across}x{down}:padding=4', '-update', '1', '-q:v', '4', str(to)], check=True)
+
+
+def cell(rows):
+    """都是竖屏，格子就用竖的，不浪费地方。"""
+    tall = all(int(h) > int(w) for w, h in (r['size'].split('×') for r in rows))
+    return (168, 300) if tall else (240, 240)
+
+
+def pictures(root, rows, out):
+    """每条素材均匀截 5 张，8 条拼成一张图。挑空镜、看动作，看图比一条条打开快。"""
+    out.mkdir(parents=True, exist_ok=True)
     said = []
     with tempfile.TemporaryDirectory() as d:
-        d = Path(d)
-        with ThreadPoolExecutor(4) as ex:
-            list(ex.map(one, [(root / r['file'], r['sec'], k, d / f'{i * LOOK + k:05d}.png') for i, r in enumerate(rows) for k in range(LOOK)]))
+        shoot([(root / r['file'], r['sec'] * (k + .5) / LOOK) for r in rows for k in range(LOOK)], Path(d), *cell(rows))
         for p in range(0, len(rows), PAGE):
             part = rows[p:p + PAGE]
-            f = out / f'{part[0]["id"]}-{part[-1]["id"]}.jpg'
-            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-start_number', str(p * LOOK), '-i', str(d / '%05d.png'), '-frames:v', '1',
-                            '-vf', f'tile={LOOK}x{len(part)}:padding=4', '-update', '1', '-q:v', '4', str(f)], check=True)
-            said.append(f.name)
+            said.append(f'{part[0]["id"]}-{part[-1]["id"]}.jpg')
+            tile(Path(d), p * LOOK, LOOK, len(part), out / said[-1])
+    return said
+
+
+def closer(root, rows, out):
+    """挑中的几条细看：一秒一格，一条一张图。第一格是第 0 秒，第几格就是第几秒，拿来填 at。"""
+    out.mkdir(parents=True, exist_ok=True)
+    said = []
+    for r in rows:
+        n = max(1, int(r['sec']) + 1)
+        step = max(1, -(-n // 60))                                      # 太长的，隔几秒一格
+        at = list(range(0, n, step))
+        with tempfile.TemporaryDirectory() as d:
+            shoot([(root / r['file'], min(x, max(0, r['sec'] - .1))) for x in at], Path(d), *cell([r]))
+            f = out / f'{r["id"]}{"" if step == 1 else f"_隔{step}秒"}.jpg'
+            tile(Path(d), 0, 10, -(-len(at) // 10), f)
+        said.append(f.name)
     return said
 
 
@@ -178,6 +209,7 @@ def main():
     p.add_argument('folder')
     p.add_argument('--out', help='写到这个文件；不写就直接打印')
     p.add_argument('--pictures', help='每条素材截 5 张，拼成图放进这个文件夹，用来挑空镜')
+    p.add_argument('--only', help='和 --pictures 一起用：只看这几条，一秒一格，用来定从第几秒开始。写编号或文件名，逗号隔开')
     p.add_argument('--gap', type=float, default=90, help='停拍超过多少分钟算新的时段，默认 90')
     a = p.parse_args()
     root = Path(a.folder).expanduser()
@@ -186,6 +218,14 @@ def main():
     rows, bad = scan(root)
     if not rows and not bad:
         sys.exit('这个文件夹里没有视频')
+    if a.only:
+        want = {x.strip().lower() for x in a.only.replace('，', ',').split(',') if x.strip()}
+        rows = [r for r in rows if want & {r['id'], Path(r['file']).name.lower(), Path(r['file']).stem.lower()}]
+        if not rows:
+            sys.exit('没有这几条素材，看看编号写对没有')
+        got = closer(root, rows, Path(a.pictures or '细看').expanduser())
+        print(f'放在 {a.pictures or "细看"}：{"、".join(got)}。一秒一格，从左到右、从上到下，第一格是第 0 秒')
+        return
     text = report(rows, bad, a.gap)
     if a.pictures and rows:
         got = pictures(root, rows, Path(a.pictures).expanduser())

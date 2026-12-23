@@ -147,32 +147,36 @@ def draw(cues, folder, w):
 
 
 def track(cues, folder, w, total, fps):
-    """给 ffmpeg 的字幕画面：一张接一张，没有字的时候是空图。返回 (清单文件, 每一刻放在哪个高度的算式, 图高)。"""
+    """给 ffmpeg 的字幕画面：一串图，每张从哪一帧开始写得死死的，没有字的时候是空图。
+
+    返回 (图的文件名, 每张图从第几帧开始的算式, 每一刻放在哪个高度的算式)。
+    """
     pics = draw(cues, folder, w)
     if not pics:
         return None
     folder, h = Path(folder), round(TALL * w / 1080)
     blank = folder / 'blank.png'
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=black@0:s={w}x{h},format=rgba', '-frames:v', '1', '-update', '1', str(blank)], check=True)
-    L, now = ['ffconcat version 1.0'], 0
-
-    def put(f, n):
-        if n > 0:
-            L.extend([f"file '{f.name}'", f'duration {n / fps:.6f}'])
+    row = []                                                     # (从第几帧开始, 哪张图)
     tall = w * 16 / 9
     low, up, mid = tall * .775 - h, tall * .25 - h, tall * .5 - h / 2      # 字的下沿：下面让出平台按钮，上面让出顶栏
-    where = [f'{low:.0f}']
+    where, now = [f'{low:.0f}'], 0
     for c, f in zip(cues, pics):
-        put(blank, c['start'] - now)
-        put(f, c['end'] - c['start'])
+        if c['start'] > now or not row:
+            row.append((now, blank))
+        if row[-1][0] == c['start']:
+            row.pop()
+        row.append((c['start'], f))
         now = c['end']
         y = mid if c.get('kind') == 'bye' else up if c.get('up') else low
         if y != low:
             where.append(f'between(t,{(c["start"] - .5) / fps:.4f},{(c["end"] - .5) / fps:.4f})*({y - low:.0f})')
-    put(blank, total - now + fps)
-    L.append("file 'blank.png'")
-    (folder / 'ink.txt').write_text('\n'.join(L) + '\n', encoding='utf-8')
-    return folder / 'ink.txt', '+'.join(where), h
+    if now < total:
+        row.append((now, blank))
+    row.append((total + fps, blank))                              # ffmpeg 会丢掉最后一张，垫一张空的在片子外面
+    for i, (_, f) in enumerate(row):
+        shutil.copyfile(f, folder / f'track{i:04d}.png')
+    return folder / 'track%04d.png', '+'.join(f'eq(N,{i})*{n}' for i, (n, _) in enumerate(row)), '+'.join(where)
 
 
 if __name__ == '__main__':

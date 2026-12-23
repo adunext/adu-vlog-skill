@@ -23,7 +23,7 @@ import template as T
 FPS, split = T.FPS, T.split
 PARTS = ('开场', '起因', '小事', '转折', '落点')
 TYPES = T.TYPES
-FIELDS = {'part', 'line', 'file', 'at', 'sec', 'why', 'cover', 'say', 'sound', 'quiet', 'pace', 'x', 'y', 'up', 'clock'}
+FIELDS = {'part', 'line', 'file', 'at', 'sec', 'why', 'cover', 'say', 'sound', 'quiet', 'pace', 'x', 'y', 'up', 'clock', 'note'}
 CARD, GAP = .3, 8                                                        # 卡点最多占多少；两段卡点之间至少隔几秒
 EMPTY = {
     '起因': '这次为什么出发？出发前以为会怎样？',
@@ -41,6 +41,7 @@ HELP = {
         'say': '字幕。对白不用写，会自动带；用户改过错字，就写改过的', 'sound': '没有对白的镜头要留的现场声：回应、动作、环境。不留就空着',
         'quiet': '写 true，这一镜音乐停下来，只留现场声。转折那一刻用', 'pace': '写「卡点」，这一镜跟着拍子切，不留现场声。只给赶路、抵达、换天、运动、释放',
         'x、y': '横屏裁成竖屏时人在哪里，0 到 1，不填是正中间', 'up': '写 true，这一镜的字放到上面，下面有脸或者有手的时候用',
+        'note': '没人说话的镜头，想写一句旁注就写这里，15 个字以内。只写画面里看得见的事，不写感受和情节',
         'clock': '写 true，这一镜开头出现拍摄时间，比如 ● 07:20。换了时候、换了地方才写。也可以自己写「傍晚」'}}
 
 
@@ -124,6 +125,7 @@ def plan(job, data, info):
     pool = [x['text'] for x in data['lines']] + [str(v) for v in job.get('answers', {}).values()] + [str(x) for x in job.get('told') or []]
     music, no_why = job.get('music') or {}, []
     beat = 60 / float(music['bpm']) if music.get('file') and music.get('bpm') else 0
+    notes = []
     pics, sounds, clocks, now, used, heard, newest = [], [], [], 0, {}, {}, None
 
     def look(f, me):
@@ -162,7 +164,15 @@ def plan(job, data, info):
         if not str(s.get('why') or '').strip():
             no_why.append(n)
         say = s.get('say')
-        say = [say] if isinstance(say, str) else list(say or [])
+        say = [t for t in ([say] if isinstance(say, str) else say or []) if str(t).strip()]
+        note = str(s.get('note') or '').strip()
+        if note:
+            if x or say:
+                bad.append(f'{me}已经有对白或者 say 了，note 是给没人说话的镜头用的')
+            elif len(note) > 15:
+                bad.append(f'{me}的旁注太长，15 个字以内：{note}')
+            else:
+                notes.append(note)
         if x:                                                               # 有对白：进出点跟着话走
             if s.get('pace') == '卡点':
                 bad.append(f'{me}有人说话，不能卡点')
@@ -217,9 +227,10 @@ def plan(job, data, info):
                 bad.append(f'{me}的素材没有声音，留不了{s["sound"]}')
             for t in say:
                 if not said(t, pool):
-                    bad.append(f'{me}的字幕「{t}」，素材里没人说过，用户也没说过。问过他，把原话写进 told，或者删掉')
+                    bad.append(f'{me}的字幕「{t}」，素材里没人说过，用户也没说过。问过他，把原话写进 told；画面里看得见的事，写进 note；都不是，就删掉')
             start = now
             picture(s, n, f, at, sec, m)
+            say = say or [note] * bool(note)
             if s.get('sound') in ('回应', '动作', '环境') or say:
                 sounds.append(dict(n=n, part=s['part'], start=start, end=now, at=at, path=f, sound=s.get('sound') or '', quiet=bool(s.get('quiet')), say=say, up=bool(s.get('up'))))
         when, taken = m.get('when') if job.get('file_time', True) else None, None
@@ -284,7 +295,7 @@ def plan(job, data, info):
         now += k
     touched = {str(Path(f)) for f in used}
     asks = [] if str(job.get('asks_ok') or '').strip() else [x for x in data.get('asks', []) if not touched & {str(Path(f)) for f in x['files']}]
-    return pics, sounds, now, warn, dict(fast=sum(b - a for a, b in runs) / now, asks=asks, clocks=clocks)
+    return pics, sounds, now, warn, dict(fast=sum(b - a for a, b in runs) / now, asks=asks, clocks=clocks, notes=notes)
 
 
 def words(pics, sounds, job):
@@ -338,6 +349,8 @@ def table(job, pics, sounds, total, warn, more):
          f'- 最意外：{job["answers"]["surprise"]}', f'- 最有感觉：{job["answers"]["feeling"]}', '']
     if warn:
         L += ['**留意**', ''] + [f'- {w}' for w in warn] + ['']
+    if more['notes']:
+        L += ['**这几句是旁注，没人说过，请用户看一眼对不对**', ''] + [f'- {x}' for x in more['notes']] + ['']
     if more['asks']:
         L += ['**这几处空镜一条都没用上，像是有故事，先问用户再删**', ''] + [f'- {x["day"]} {x["ask"]}（{"、".join(Path(f).name for f in x["files"][:6])}）' for x in more['asks']] + ['']
     for p in PARTS:
@@ -361,6 +374,7 @@ def table(job, pics, sounds, total, warn, more):
 def work(a, make):
     src = Path(a.job).expanduser().resolve()
     job = json.loads(src.read_text(encoding='utf-8'))
+    T.built_in(job.get('music') or {})
     listed = Path(job.get('lines') or '对白/对白.json').expanduser()
     listed = listed if listed.is_absolute() else src.parent / listed
     if not listed.is_file():
@@ -409,7 +423,7 @@ def work(a, make):
         for i, r in enumerate(pics):
             r['n'] = i                                                       # 一镜可能有好几个画面，文件名不能撞
         note = T.cut(job, pics, total, out, tune, [] if a.no_text else T.stack(together(cues), more['clocks'], [(r['start'], r['end']) for r in pics if r['up']]), sounds_on, left)
-    print(f'{len(pics)} 个画面，{T.stamp(total)}，放在 {out}：' + '、'.join(['时间表.md', '字幕.srt'] + ([f'粗剪.mp4（{note}）', f'看片.jpg（每 {T.sheet(out / "粗剪.mp4", out / "看片.jpg", total):.1f} 秒截一张，从左到右）'] if make else [])))
+    print(f'{len(pics)} 个画面，{T.stamp(total)}，放在 {out}：' + '、'.join(['时间表.md', '字幕.srt'] + ([f'粗剪.mp4（{note}）', f'看片.jpg（{T.sheet(out / "粗剪.mp4", out / "看片.jpg", pics)} 格，每一镜都有，从左到右）'] if make else [])))
 
 
 def main():

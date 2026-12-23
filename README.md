@@ -71,7 +71,7 @@ python3 scripts/template.py new one-day 选镜表.json               # 出一张
 python3 scripts/template.py cut 选镜表.json --out 成片 --preview    # 检查，出粗剪
 ```
 
-每次出片还会给一张 `看片.jpg`，隔一两秒一格，不用打开视频也能看个大概。
+每次出片还会给一张 `看片.jpg`，每一镜都有，不用打开视频也能看个大概。
 
 都在你自己电脑上跑，只读素材，不改动，不上传，也不输出拍摄地点。
 

@@ -217,6 +217,12 @@ class Story(unittest.TestCase):
         j['shots'][2].update(say='云突然散开了', quiet=True)
         *_, warn, more = S.plan(j, d, info)
         self.assertIn('没有一句对白', ''.join(warn))
+        j['shots'][0]['note'] = '手里抓到一把雪'                                              # 看得见的事可以写旁注，但要请用户看一眼
+        pics, sounds, *_, more = S.plan(j, d, info)
+        self.assertEqual(more['notes'], ['手里抓到一把雪'])
+        self.assertIn('手里抓到一把雪', [c['line'] for c in S.words(pics, sounds, j)])
+        j['shots'][1]['say'] = ['']
+        self.assertTrue(all(c['line'] for c in S.words(*S.plan(j, d, info)[:2], j)))             # 空着的字幕不写进文件
 
     def test_long_lines_break(self):
         self.assertEqual(S.split('好大的雪'), ['好大的雪'])
@@ -292,6 +298,8 @@ class WholeWay(unittest.TestCase):
             code, text = run(here / 'footage.py', '素材', '--out', '清单.md', '--pictures', '看素材')
             self.assertEqual(code, 0, text)
             self.assertTrue((d / '看素材' / 'c001-c005.jpg').is_file())
+            code, text = run(here / 'footage.py', '素材', '--pictures', '细看', '--only', 'c002,IMG 3')
+            self.assertEqual((code, sorted(f.name for f in (d / '细看').iterdir())), (0, ['c002.jpg', 'c004.jpg']), text)
             code, text = run(here / 'story.py', 'new', '对白/对白.json', '故事表.json', '--pick', '1-5')
             self.assertEqual(code, 0, text)
             code, text = run(here / 'story.py', 'cut', '故事表.json', '--out', '成片')

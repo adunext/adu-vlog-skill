@@ -44,11 +44,12 @@ SLACK = 30                 # 分钟。主事拍完再回头看近处，差这么
 HELP = {
     'line': '对白清单里的编号，一镜里连着几句就写 [4, 5, 6]。写了它，file、at、keep、sound、say、clock 都不用填', 'file': '哪条素材。写全路径，或者从这张表所在的文件夹算起', 'at': '从素材的第几秒开始用', 'event': '这是哪件事，两三个字。必填',
     'why': '为什么选它。必填', 'clock': '几点，比如 07:20。正片第一镜必填；空着就是和上一镜同一个时间', 'sound': '要留的现场声：对白、回应、动作、环境。不留就空着',
-    'keep': '那句话在这一镜里从第几秒到第几秒，比如 [0.2, 2.6]，从 at 算起。对白必填', 'hold': '这一镜最少停几秒，动作慢的填上。不填就由脚本分',
+    'keep': '那句话在这一镜里从第几秒到第几秒，比如 [0.2, 2.6]，从 at 算起。对白必填', 'hold': '这一镜最少停几秒，动作慢的填上。不填就由脚本分', 'most': '这一镜最多停几秒，后面有遮挡、晃动的填上',
+    'bars': '写在表头。某一段装不下或者撑不满，改这一段几小节，比如 {"end": 3}',
     'say': '字幕，一句一条，15 个字以内', 'text': '预告里那个瞬间的字，两到四个字。「点题」那一镜不用写，会放片名', 'quiet': '写 true，这一镜音乐停下来，全片一两次。别给最后一镜，后面没有时间让音乐回来', 'up': '写 true，这一镜的字挪到上面。下面有脸或者有手的时候用', 'x、y': '横屏裁成竖屏时人在哪里，0 到 1，不填是正中间'}
 
 
-FIELDS = {'section', 'role', 'line', 'file', 'at', 'event', 'why', 'clock', 'sound', 'keep', 'tail', 'hold', 'say', 'text', 'quiet', 'up', 'x', 'y'}
+FIELDS = {'section', 'role', 'line', 'file', 'at', 'event', 'why', 'clock', 'sound', 'keep', 'tail', 'hold', 'most', 'say', 'text', 'quiet', 'up', 'x', 'y'}
 
 
 class Problem(Exception):
@@ -109,6 +110,14 @@ def song_path(name, base):
     p = Path(name).expanduser()
     p = p if p.is_absolute() else Path(base) / p
     return next((q for q in (p, MUSIC / name, MUSIC / p.name) if q.is_file()), p)
+
+
+def built_in(music):
+    """自带的歌，拍子量好了，不用用户抄。"""
+    if str(music.get('file') or '').startswith(('自带:', '自带：')):
+        one = next((x for x in songs() if x['id'] == music['file'][3:].strip()), None)
+        if one:
+            music.update(bpm=one['bpm'], first_beat=one['first_beat'])
 
 
 def my_songs():
@@ -377,7 +386,12 @@ def plan(job, t, info):
                 warn.append(name + '没有选镜头，整段拿掉，后面往前接')
                 gone.append(sec['name'])
             continue
-        bars += sec['bars'][length]
+        own = (job.get('bars') or {}).get(sec['id'])
+        many = int(own or sec['bars'][length])
+        if own and not 1 <= many <= 32:
+            bad.append(f'表头的 bars 里，{name}写 1 到 32 小节')
+            many = sec['bars'][length]
+        bars += many
         b = round(bars * t['beats_per_bar'] * beat * FPS)
         if not sec['shots'][0] <= len(group) <= sec['shots'][1]:
             bad.append(f'{name}要 {sec["shots"][0]}–{sec["shots"][1]} 镜，现在 {len(group)} 镜。{sec["missing"]}')
@@ -429,6 +443,9 @@ def plan(job, t, info):
             if have < l:
                 bad.append(f'{me}从 {at:g} 秒起只剩 {max(0, have) / FPS:.1f} 秒，要 {l / FPS:.1f} 秒，差 {(l - have) / FPS:.1f} 秒')
                 ok = False
+            if s.get('most'):
+                room = min(room, max(l, round(float(s['most']) * FPS)))
+                h = min(h, room)
             low.append(l)
             high.append(h)
             most.append(max(l, min(room, round(h * 1.25))))
@@ -482,9 +499,9 @@ def plan(job, t, info):
         got = share(b - a, low, high, heavy)
         if got is None:
             if sum(low) > b - a:
-                bad.append(f'{name}只有 {(b - a) / FPS:.1f} 秒，选的话和动作要 {sum(low) / FPS:.1f} 秒，多了 {up1((sum(low) - b + a) / FPS)} 秒。拿掉一镜，或者把一句话挪到别的段')
+                bad.append(f'{name}只有 {(b - a) / FPS:.1f} 秒，选的话和动作要 {sum(low) / FPS:.1f} 秒，多了 {up1((sum(low) - b + a) / FPS)} 秒。拿掉一镜，把一句话挪到别的段，或者在表头写 "bars": {{"{sec["id"]}": {many + math.ceil((sum(low) - b + a) / FPS / beat / t["beats_per_bar"])}}}，让这一段长一点')
             else:
-                bad.append(f'{name}有 {(b - a) / FPS:.1f} 秒，现在的镜头最多撑 {sum(high) / FPS:.1f} 秒，还差 {up1((b - a - sum(high)) / FPS)} 秒。再补一两镜，或者换长一点的')
+                bad.append(f'{name}有 {(b - a) / FPS:.1f} 秒，现在的镜头最多撑 {sum(high) / FPS:.1f} 秒，还差 {up1((b - a - sum(high)) / FPS)} 秒。再补一两镜，换长一点的，或者在表头写 "bars": {{"{sec["id"]}": {max(1, many - math.ceil((b - a - sum(high)) / FPS / beat / t["beats_per_bar"]))}}}，让这一段短一点')
             continue
         cuts, x = [], a
         for g in got[:-1]:
@@ -742,12 +759,15 @@ def loudness(path):
     return float(m[-1])
 
 
-def sheet(film, out, total):
-    """把成片隔一两秒截一张，拼成一张图。字有没有挡脸、画面对不对，看这一张就知道大概。"""
-    step = max(1.5, total / FPS / 60)
-    n = max(1, math.ceil(total / FPS / step))
-    ff(['-i', str(film), '-vf', f'fps=1/{step:.3f}:start_time=0:round=up,scale=180:-2,tile=10x{-(-n // 10)}:padding=4', '-frames:v', '1', '-update', '1', '-q:v', '4', str(out)])
-    return step
+def sheet(film, out, rows):
+    """成片每一镜截一张，长的截两三张，拼成一张图。字有没有挡脸、画面对不对，看这一张就知道大概。"""
+    at = []
+    for r in rows:
+        n = r['end'] - r['start']
+        k = min(3, 1 + n // (3 * FPS))
+        at += [r['start'] + int(n * (i + .5) / k) for i in range(k)]
+    ff(['-i', str(film), '-vf', f"select='{'+'.join(f'eq(n,{x})' for x in at)}',setpts=N/{FPS}/TB,scale=180:-2,tile=10x{-(-len(at) // 10)}:padding=4", '-frames:v', '1', '-update', '1', '-q:v', '4', str(out)])
+    return len(at)
 
 
 def cut(job, rows, total, out, music, cues=(), sounds=None, song=None):
@@ -782,8 +802,8 @@ def cut(job, rows, total, out, music, cues=(), sounds=None, song=None):
         base = ['-f', 'concat', '-safe', '0', '-i', str(tmp / 'list.txt'), '-i', str(tmp / 'mix.wav')]
         text = ink.track(cues, tmp, W, total, FPS) if cues else None
         if text:
-            ff(base + ['-f', 'concat', '-safe', '0', '-i', str(text[0]), '-filter_complex',
-                       f"[2:v]fps={FPS},format=rgba[t];[0:v][t]overlay=x=0:y='{text[1]}':eof_action=pass:format=yuv420,format=yuv420p[v];[1:a]{level}[a]",
+            ff(base + ['-framerate', '1', '-start_number', '0', '-i', str(text[0]), '-filter_complex',
+                       f"[2:v]settb=1/{FPS},setpts='{text[1]}',fps={FPS}:start_time=0,format=rgba[t];[0:v][t]overlay=x=0:y='{text[2]}':eof_action=repeat:format=yuv420,format=yuv420p[v];[1:a]{level}[a]",
                        '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', str(FPS), '-colorspace', 'bt709',
                        '-color_primaries', 'bt709', '-color_trc', 'bt709', '-frames:v', str(total)] + sound)
             return '字已经在画面上'
@@ -809,6 +829,7 @@ def work(a, make):
     src = Path(a.job).expanduser().resolve()
     job = json.loads(src.read_text(encoding='utf-8'))
     t = template(job.get('template', ''))
+    built_in(job['music'])
     seen = {}
 
     def full(f):
@@ -852,7 +873,7 @@ def work(a, make):
     if make:
         size(getattr(a, 'preview', False))
         note = cut(job, rows, total, out, tune, [] if getattr(a, 'no_text', False) else on_screen(rows, job.get('title', '')))
-    print(f'{len(rows)} 镜，{stamp(total)}，放在 {out}：' + '、'.join(['时间表.md', '字幕.srt', '时间字幕.srt'] + ([f'粗剪.mp4（{note}）', f'看片.jpg（每 {sheet(out / "粗剪.mp4", out / "看片.jpg", total):.1f} 秒截一张，从左到右）'] if make else [])))
+    print(f'{len(rows)} 镜，{stamp(total)}，放在 {out}：' + '、'.join(['时间表.md', '字幕.srt', '时间字幕.srt'] + ([f'粗剪.mp4（{note}）', f'看片.jpg（{sheet(out / "粗剪.mp4", out / "看片.jpg", rows)} 格，每一镜都有，从左到右）'] if make else [])))
 
 
 def main():
@@ -880,7 +901,7 @@ def main():
                 sec = [sum(x['bars'][k] for x in t['sections']) * t['beats_per_bar'] * 60 / (sum(t['music']['bpm']) / 2) for k in ('short', 'standard')]
                 print(f'{t["id"]}  「{t["name"]}」 约 {sec[0]:.0f} 秒或 {sec[1]:.0f} 秒\n  {t["pitch"]}\n  配歌：{t["music"].get("song", "自己挑")}\n  适合：{"；".join(t["fit"])}\n  不适合：{"；".join(t["not_fit"])}')
             if songs():
-                print('自带的歌（随便用，不用署名）：')
+                print('自带的歌（随便用，不用署名）。换歌只改 music.file，拍子会自动带上：')
                 for x in songs():
                     print(f'  自带:{x["id"]}  {x["name"]} · {x["artist"]} · {x["bpm"]:g} BPM · {x["sec"]:.0f} 秒 · {x["genre"]}')
             print('你自己的歌：' + ('、'.join('我的/' + f.name for f in my_songs()) or f'还没有。放进 {MINE} 就能用'))

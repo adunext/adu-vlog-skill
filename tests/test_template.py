@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import ink
 import template as T
 
 ONE = T.template('one-day')
@@ -272,6 +273,10 @@ class Music(unittest.TestCase):
                 self.assertEqual(T.right_song(ONE).name, 'Brown Eyed Girls - Abra_cadabra.m4a')
             finally:
                 T.MINE = here
+        job = dict(music=dict(file='自带:happy-dance', bpm=1, first_beat=9))
+        T.built_in(job['music'])
+        self.assertAlmostEqual(job['music']['bpm'], 120, delta=.1)                 # 换自带的歌，只改名字就行
+        self.assertLess(job['music']['first_beat'], .1)
         self.assertIn('music/我的/', (T.MUSIC.parent / '.gitignore').read_text(encoding='utf-8'))
 
     def test_your_own_song_comes_first(self):
@@ -333,6 +338,20 @@ class RealLife(unittest.TestCase):
         T.plan(job, ONE, info)
         self.assertEqual((T.up1(.004), T.up1(.2), T.up1(1.31)), ('0.1', '0.2', '1.4'))
 
+    def test_sections_can_be_longer_or_shorter(self):
+        job = filled()
+        shots(job, 'end')[0].update(keep=[0, 9.0])
+        with self.assertRaises(T.Problem) as e:
+            T.plan(job, ONE, info)
+        self.assertIn('"bars": {"end":', str(e.exception))
+        job['bars'] = dict(end=8)
+        rows, total, _ = T.plan(job, ONE, info)
+        self.assertEqual(total, round((34 + 4) * 4 * 60 / 128 * T.FPS))
+        s = next(s for s in shots(job, 'main') if not s.get('sound'))
+        s['most'] = .9
+        r = next(r for r in T.plan(job, ONE, info)[0] if r['n'] == job['shots'].index(s) + 1)
+        self.assertLessEqual(r['end'] - r['start'], 27)
+
     def test_clock_comes_with_the_words(self):
         """时间和那句话一起出来，不会先在下面、再被顶上去。"""
         say = [dict(start=6, end=80, line='走吧', kind='say', up=False)]
@@ -367,6 +386,24 @@ class Words(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('ffmpeg'), '没有 ffmpeg')
 class Cut(unittest.TestCase):
+    @unittest.skipUnless(ink.how(), '这台电脑画不了字')
+    def test_words_change_on_the_exact_frame(self):
+        """紧挨着的两句字幕，换镜头那一帧就要换过来，不能上一句多挂一帧。"""
+        here, long = (T.W, T.H), '国国国国国国国国国国'
+        cues = [dict(start=7, end=20, line='国国'), dict(start=20, end=33, line=long), dict(start=47, end=61, line='国国'), dict(start=61, end=83, line=long, up=True), dict(start=83, end=90, line='国国')]
+        with tempfile.TemporaryDirectory() as d:
+            T.W, T.H = 270, 480
+            try:
+                T.cut(dict(music=dict(first_beat=0)), [dict(n=0, black=True, start=0, end=90)], 90, Path(d), T.song_path('自带:funky-pop', d), [dict(dict(clock='', kind='say', up=False), **c) for c in cues])
+            finally:
+                T.W, T.H = here
+            raw = T.ff(['-i', str(Path(d) / '粗剪.mp4'), '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])
+        n = 270 * 480
+        light = [sum(v > 128 for v in raw[i * n:(i + 1) * n]) for i in range(len(raw) // n)]
+        self.assertEqual(len(light), 90)
+        edge = [i for i in range(1, 90) if abs(light[i] - light[i - 1]) > 40]
+        self.assertEqual(edge, [7, 20, 33, 47, 61, 83])
+
     def test_rough_cut(self):
         """用生成的画面和声音走一遍：没有预告和告别以外的假设，出来的长度、尺寸、响度都要对。"""
         with tempfile.TemporaryDirectory() as d:
