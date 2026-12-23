@@ -206,6 +206,18 @@ class Story(unittest.TestCase):
         for x in ('第一条', '第四条', '「转折」空着', 'story'):
             self.assertIn(x, str(e.exception))
 
+    def test_nobody_talks(self):
+        """没人说话也能剪：给四格空的，字只能用用户说过的话。"""
+        d = dict(folder='.', lines=[], clips=[], asks=[])
+        j = S.blank(d, [], '对白.json')
+        self.assertEqual([s['part'] for s in j['shots']], list(S.PARTS[1:]))
+        j.update(type='旅行', type_ok='对', story='走了一天看到雪山', answers=dict(surprise='云突然散开了', feeling='跳过'))
+        for i, s in enumerate(j['shots']):
+            s.update(file=f'{i}.mov', sec=4, why='看得清', sound='环境')
+        j['shots'][2].update(say='云突然散开了', quiet=True)
+        *_, warn, more = S.plan(j, d, info)
+        self.assertIn('没有一句对白', ''.join(warn))
+
     def test_long_lines_break(self):
         self.assertEqual(S.split('好大的雪'), ['好大的雪'])
         for t in ('我们本来什么都没有指望，结果第一次亲眼看到了一大群牦牛从山上走下来', 'I did not expect to see the yaks walking down from the mountain'):

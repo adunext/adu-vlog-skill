@@ -89,6 +89,8 @@ def blank(data, picks, source, kind=''):
     for i, n in enumerate(picks):
         part = '起因' if i == 0 else '落点' if i == len(picks) - 1 else '小事'          # 只是按先后摆一下，转折要自己挑出来
         shots.append(dict(part=part, line=n, 原话=by[n]['text'], 几点=by[n]['clock'], why=''))
+    if not shots:                                                            # 没人说话：先给四格空的，照着填画面
+        shots = [dict(part=p, file='', at=0, sec=0, sound='', say='', why='') for p in PARTS[1:]]
     song = next(iter(T.songs()), None)
     return dict(怎么填=HELP, type=kind, type_ok='', story='', title='', goodbye='', answers={k: '' for k in T.ASK}, told=[], asks_ok='',
                 music=dict(file='自带:' + song['id'], bpm=song['bpm'], first_beat=song['first_beat']) if song else dict(file='', bpm=0, first_beat=0),
@@ -433,7 +435,7 @@ def main():
                 raise T.Problem(f'已经有这个文件了，换个名字：{f}')
             data = json.loads(src.read_text(encoding='utf-8'))
             f.write_text(json.dumps(blank(data, numbers(a.pick, data), str(src), a.type), ensure_ascii=False, indent=1), encoding='utf-8')
-            print(f'故事表写好了：{f}\n起因、小事、落点只是按先后摆的。把最意外的那一句改成「转折」，再补没有对白的镜头。')
+            print(f'故事表写好了：{f}\n' + ('起因、小事、落点只是按先后摆的。把最意外的那一句改成「转折」，再补没有对白的镜头。' if data['lines'] else '没有对白，四格都空着。一格可以放好几个镜头，写 file、at、sec 和为什么。'))
         else:
             work(a, a.do == 'cut')
     except T.Problem as e:

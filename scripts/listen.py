@@ -4,6 +4,7 @@
   python3 listen.py 素材文件夹 --out 对白                     用电脑上装好的听写工具
   python3 listen.py 素材文件夹 --out 对白 --from 字幕文件夹     已经用别的工具听写过，把和素材同名的 .srt / .vtt 放一起
   python3 listen.py 素材文件夹 --out 对白 --only IMG_01,IMG_07  先挑几条听，心里有数
+  python3 listen.py 素材文件夹 --out 对白 --silent             确定没人说话，不听写，直接出清单
 
 写出两份：对白清单.md 给人看，对白.json 给 story.py 用。
 听写工具认这几个，有哪个用哪个：whisper、faster-whisper、mlx-whisper、whisper.cpp。都在本机跑，不上传。
@@ -265,6 +266,7 @@ def main():
     p.add_argument('folder')
     p.add_argument('--out', required=True)
     p.add_argument('--from', dest='subs', help='已经有字幕的文件夹，文件名和素材一样')
+    p.add_argument('--silent', action='store_true', help='确定素材里没人说话：不听写，直接出清单')
     p.add_argument('--only', help='只听这几条，写文件名，逗号隔开')
     p.add_argument('--model', default='small', help='听写模型，默认 small；中文听不准就换 medium 或 large-v3')
     p.add_argument('--language', help='zh、en……不写就自动认')
@@ -280,8 +282,8 @@ def main():
         rows = [r for r in rows if any(w in (Path(r['file']).stem.lower(), Path(r['file']).name.lower(), r['id']) for w in want)]
     if not rows:
         sys.exit('这个文件夹里没有能用的视频')
-    tool = None if a.subs else engine()
-    if not a.subs and not tool:
+    tool = None if a.subs or a.silent else engine()
+    if not a.subs and not a.silent and not tool:
         sys.exit(SETUP)
     subs = {}
     if a.subs:
@@ -302,7 +304,7 @@ def main():
                 elif db:
                     lost.append(f.name)
                     gone = True
-            elif db and max(db) > -50:
+            elif db and max(db) > -50 and not a.silent:
                 wav = Path(tmp) / f'{k}.wav'
                 subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(f), '-map', '0:a:0', '-ac', '1', '-ar', '16000', str(wav)], check=True)
                 got = hear(wav, tool, a.model, a.language)
@@ -323,7 +325,7 @@ def main():
         print(f'有 {len(lost)} 条有声音、没有同名的字幕，清单里单独列出来了。确实没人说话的，不用管')
     if bad:
         print('留意：打不开 ' + '、'.join(bad[:8]))
-    if not lines:
+    if not lines and not a.silent:
         print('一句话都没听到。确认素材里真的没人说话；要是有，换个大一点的模型：--model medium')
     print(f'{len(clips)} 段素材，{len(lines)} 句话，放在 {out}：对白清单.md、对白.json')
 
