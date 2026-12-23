@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""清点一个文件夹里的 Vlog 素材：按真实拍摄时间排好，分出天和时段，标出要注意的地方。
+
+用法：python3 footage.py <素材文件夹> [--out footage.md] [--gap 90]
+需要 Python 3.8+ 和 ffmpeg（用到 ffprobe）。只读素材，不改动、不上传；不输出地点坐标。
+"""
+import argparse
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+VIDEO = {'.mov', '.mp4', '.m4v', '.mts', '.m2ts', '.avi', '.mkv', '.webm', '.insv', '.3gp'}
+
+
+def ratio(s):
+    try:
+        a, _, b = str(s).partition('/')
+        return float(a) / float(b or 1)
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def parse_time(s):
+    """拍摄时间 → 带时区的时间；读不出来返回 None。"""
+    if not s:
+        return None
+    s = s.strip().replace('Z', '+00:00')
+    if len(s) > 5 and s[-5] in '+-' and s[-3] != ':':      # +0800 → +08:00
+        s = s[:-2] + ':' + s[-2:]
+    try:
+        t = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if t.year < 1990:                                       # 相机没设时间时常见 1904 / 1970
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def describe(info, mtime):
+    """ffprobe 的结果 → 一行素材信息。"""
+    fmt = info.get('format', {})
+    tags = {k.lower(): v for k, v in fmt.get('tags', {}).items()}
+    streams = info.get('streams', [])
+    v = next((s for s in streams if s.get('codec_type') == 'video'
+              and not s.get('disposition', {}).get('attached_pic')), None)
+    if v is None:
+        return None
+    notes = []
+    when = parse_time(tags.get('com.apple.quicktime.creationdate'))
+    local = when is not None
+    if when is None:
+        when = parse_time(tags.get('creation_time') or v.get('tags', {}).get('creation_time'))
+    if when is None:
+        when = datetime.fromtimestamp(mtime, timezone.utc)
+        notes.append('没有拍摄时间，用的是文件时间，不可信')
+    when = when if local else when.astimezone()
+    w, h = int(v.get('width', 0)), int(v.get('height', 0))
+    turn = next((d.get('rotation') for d in v.get('side_data_list', []) if 'rotation' in d),
+                v.get('tags', {}).get('rotate', 0))
+    if abs(int(float(turn or 0))) % 180 == 90:
+        w, h = h, w
+    fps, top = ratio(v.get('avg_frame_rate')), ratio(v.get('r_frame_rate'))
+    if fps and top and abs(top - fps) / top > .01:
+        notes.append('帧率不固定，先转成固定帧率')
+    if v.get('color_transfer') in ('arib-std-b67', 'smpte2084'):
+        notes.append('HDR，先转 SDR')
+    if not any(s.get('codec_type') == 'audio' for s in streams):
+        notes.append('没有声音')
+    sec = float(fmt.get('duration') or v.get('duration') or 0)
+    if 0 < sec < 1:
+        notes.append('不到 1 秒，可能是误拍')
+    return dict(when=when, sec=sec, size=f'{w}×{h}', fps=round(fps, 2), notes=notes)
+
+
+def probe(path):
+    r = subprocess.run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)],
+                       capture_output=True, text=True)
+    try:
+        row = describe(json.loads(r.stdout or '{}'), path.stat().st_mtime)
+    except (ValueError, KeyError):
+        row = None
+    return path, row
+
+
+def group(rows, gap):
+    """按天分，再按停拍超过 gap 分钟分时段。"""
+    out = []
+    for r in rows:
+        last = out[-1][-1] if out else None
+        if last is None or r['when'].date() != last['when'].date() \
+                or (r['when'] - last['when']).total_seconds() - last['sec'] > gap * 60:
+            out.append([])
+        out[-1].append(r)
+    return out
+
+
+def clock(sec):
+    return f'{int(sec // 60)}:{sec % 60:04.1f}'
+
+
+def report(rows, bad, gap):
+    days = sorted({r['when'].date() for r in rows})
+    L = ['# 素材清单', '',
+         f'{len(rows)} 段视频，共 {clock(sum(r["sec"] for r in rows))}，拍了 {len(days)} 天。', '']
+    for i, g in enumerate(group(rows, gap), 1):
+        a, b = g[0]['when'], g[-1]['when']
+        L += [f'## 第 {days.index(a.date()) + 1} 天 · 时段 {i} · {a:%m-%d %H:%M}–{b:%H:%M} · {len(g)} 段', '',
+              '| 编号 | 时间 | 时长 | 画面 | 帧率 | 注意 | 文件 |', '|---|---|---|---|---|---|---|']
+        L += [f'| {r["id"]} | {r["when"]:%H:%M:%S} | {clock(r["sec"])} | {r["size"]} | {r["fps"]:g} '
+              f'| {"；".join(r["notes"])} | {r["file"]} |' for r in g]
+        L.append('')
+    if bad:
+        L += ['## 打不开的文件', ''] + [f'- {b}' for b in bad] + ['']
+    L += ['有没有人说话，这份清单看不出来，要听写以后才知道（references/dialogue.md）。', '']
+    return '\n'.join(L)
+
+
+def main():
+    p = argparse.ArgumentParser(description='按拍摄时间清点 Vlog 素材')
+    p.add_argument('folder')
+    p.add_argument('--out', help='写到这个文件；不写就直接打印')
+    p.add_argument('--gap', type=float, default=90, help='停拍超过多少分钟算新的时段，默认 90')
+    a = p.parse_args()
+    root = Path(a.folder).expanduser()
+    if not root.is_dir():
+        sys.exit(f'找不到文件夹：{root}')
+    files = sorted(f for f in root.rglob('*') if f.suffix.lower() in VIDEO and not f.name.startswith('.'))
+    if not files:
+        sys.exit('这个文件夹里没有视频')
+    try:
+        with ThreadPoolExecutor(4) as ex:
+            got = list(ex.map(probe, files))
+    except FileNotFoundError:
+        sys.exit('没有找到 ffprobe，先装 ffmpeg')
+    rows = sorted((dict(r, file=str(f.relative_to(root))) for f, r in got if r), key=lambda r: r['when'])
+    for i, r in enumerate(rows, 1):
+        r['id'] = f'c{i:03d}'
+    text = report(rows, [str(f.relative_to(root)) for f, r in got if not r], a.gap)
+    if a.out:
+        Path(a.out).write_text(text, encoding='utf-8')
+        print(f'{len(rows)} 段，写好了：{a.out}')
+    else:
+        print(text)
+
+
+if __name__ == '__main__':
+    main()
